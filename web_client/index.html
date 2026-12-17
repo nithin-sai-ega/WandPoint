@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="WandPoint">
+  <meta name="theme-color" content="#000000">
+  <title>WandPoint</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="deck" aria-label="WandPoint touch deck">
+    <header id="statusbar">
+      <div class="badges">
+        <span id="conn" class="badge bad">OFFLINE</span>
+        <span id="rtt" class="badge">-- ms</span>
+        <span id="hz" class="badge">-- Hz</span>
+      </div>
+      <div class="badges">
+        <span id="mode" class="badge chip">--</span>
+        <button id="recenter" class="iconbtn" aria-label="Recenter">&#x2316;</button>
+      </div>
+      <div id="fusion" class="subline">fusion: --</div>
+      <div id="debug" class="subline mono">&beta; -- &gamma; -- | tilt --</div>
+    </header>
+
+    <section id="scrollpad" class="zone" aria-label="Scroll pad">
+      <span class="zlabel">SCROLL</span>
+      <span class="hint">drag &middot; flick for momentum</span>
+      <div id="scrolldot"></div>
+    </section>
+
+    <section id="left" class="zone primary" aria-label="Left click">
+      <span class="zlabel">LEFT</span>
+      <span class="hint">tap to click &middot; hold to drag</span>
+    </section>
+
+    <div id="row">
+      <section id="right" class="zone" aria-label="Right click"><span class="zlabel">RIGHT</span></section>
+      <section id="drag" class="zone" aria-label="Drag lock"><span class="zlabel">DRAG LOCK</span><span class="hint" id="draghint">off</span></section>
+    </div>
+
+    <div id="pausebanner" class="hidden">PAUSED &mdash; <span id="pausewhy">LANDSCAPE MODE</span></div>
+    <div id="calibbanner" class="hidden">CALIBRATING &mdash; aim at the target, tap LEFT</div>
+  </div>
+
+  <div id="landscape">
+    <div class="big">PAUSED</div>
+    <div>LANDSCAPE MODE</div>
+    <div class="small">Rotate back to vertical to resume aiming.</div>
+  </div>
+
+  <div id="start">
+    <div class="logo">WandPoint</div>
+    <p>Hold the phone upright, top edge pointing at the monitor.</p>
+    <button id="startbtn">Enable sensors &amp; connect</button>
+    <p id="starterr" class="err"></p>
+    <p class="small">Tip: turn on Portrait Orientation Lock in Control Center.</p>
+  </div>
+
+  <label id="haptic" aria-hidden="true"><input type="checkbox" switch></label>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

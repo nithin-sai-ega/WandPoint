@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
+
+# Local runtime state (certs, private keys, calibration profiles, recordings)
+.wandpoint/
+recordings/
+*.key
+*.pem
+
+# Optional third-party model files (downloaded by the user)
+models/*.task
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
