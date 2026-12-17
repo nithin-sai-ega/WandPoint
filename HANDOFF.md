@@ -224,11 +224,18 @@ about 10 ms, mostly the 60 Hz sensor half-interval.
 1. Fourth real-phone test: double-tap LEFT in Explorer, reach of the new deck layout, and whether
    quick moves now land with the phone. If quick moves feel too jumpy, raise **catch-up** in the
    HUD (1.2 → 2.5 restores the old feel). A left-handed mirror of the deck isn't built yet.
-2. After 10+ minutes of normal use, check the HUD's **Your model** panel. The first personal
+2. Known, left as is for now (owner's call): during a very fast swing the cursor sometimes freezes
+   or skips, then jumps to where the hand stops. It's acceptable as is. Not investigated yet.
+   Candidates to check against a recording with fast swings:
+   - the phone dropping IMU frames when the socket buffer passes `MAX_BUFFERED` (app.js);
+   - iOS gyro or attitude saturating;
+   - the recoil gate firing on the swing;
+   - the point-style pull snapping to the target as the swing ends.
+3. After 10+ minutes of normal use, check the HUD's **Your model** panel. The first personal
    fine-tune should run on its own; `wandpoint finetune` forces it.
-3. The `FusionPointerNet` is still trained only on synthetic data and is only used in absolute style
+4. The `FusionPointerNet` is still trained only on synthetic data and is only used in absolute style
    with a trusted webcam. Fine-tuning it on real data would need calibration taps and clicks as
    absolute targets.
-4. A stronger hand detector would make the webcam useful at desk height, for example the MediaPipe
+5. A stronger hand detector would make the webcam useful at desk height, for example the MediaPipe
    model in `models/`. So would a camera tilted down.
-5. Git: Milestones 1–7 are on `origin/main`. Commit and push only with the owner's go-ahead.
+6. Git: Milestones 1–8 and the deck follow-ups are on `origin/main`. Commit and push only with the owner's go-ahead.

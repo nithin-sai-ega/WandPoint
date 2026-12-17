@@ -140,21 +140,38 @@ function drawTraces(active) {
     g.beginPath(); g.moveTo(x, pad); g.lineTo(x, H - pad); g.stroke();
     g.beginPath(); g.moveTo(pad, y); g.lineTo(W - pad, y); g.stroke();
   }
+  const toXY = ([, u, v]) => [
+    pad + Math.min(Math.max(u, -0.05), 1.05) * (W - 2 * pad),
+    pad + Math.min(Math.max(v, -0.05), 1.05) * (H - 2 * pad),
+  ];
+  g.lineCap = 'round'; g.lineJoin = 'round';
   for (const [m, pts] of Object.entries(trails)) {
     if (!pts.length) continue;
-    g.strokeStyle = COLORS[m]; g.globalAlpha = m === active ? 1 : 0.45; g.lineWidth = m === active ? 2.5 : 1.5;
-    g.beginPath();
-    pts.forEach(([, u, v], i) => {
-      const x = pad + Math.min(Math.max(u, -0.05), 1.05) * (W - 2 * pad);
-      const y = pad + Math.min(Math.max(v, -0.05), 1.05) * (H - 2 * pad);
-      if (i) g.lineTo(x, y); else g.moveTo(x, y);
-    });
-    g.stroke();
-    const [, u, v] = pts[pts.length - 1];
-    g.fillStyle = COLORS[m];
-    g.beginPath(); g.arc(pad + u * (W - 2 * pad), pad + v * (H - 2 * pad), m === active ? 7 : 4, 0, 7); g.fill();
+    const base = m === active ? 1 : 0.45;
+    g.strokeStyle = COLORS[m]; g.lineWidth = m === active ? 2.5 : 1.5;
+    smoothTrail(g, pts.map(toXY), base);
+    const [x, y] = toXY(pts[pts.length - 1]);
+    g.globalAlpha = base; g.fillStyle = COLORS[m];
+    g.beginPath(); g.arc(x, y, m === active ? 7 : 4, 0, 7); g.fill();
   }
   g.globalAlpha = 1;
+}
+
+// The HUD gets ~15 samples a second, so joining them with straight lines looks like a polyline.
+// Each piece is a quadratic curve from one midpoint to the next with the sample as the control point:
+// the trail passes smoothly near every sample with no corners. Older pieces fade out like a tail.
+function smoothTrail(g, xy, base) {
+  const n = xy.length;
+  if (n < 2) return;
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  for (let i = 1; i < n; i++) {
+    const from = i === 1 ? xy[0] : mid(xy[i - 2], xy[i - 1]);
+    const to = i === n - 1 ? xy[n - 1] : mid(xy[i - 1], xy[i]);
+    g.globalAlpha = base * (0.15 + 0.85 * i / (n - 1));
+    g.beginPath(); g.moveTo(from[0], from[1]);
+    g.quadraticCurveTo(xy[i - 1][0], xy[i - 1][1], to[0], to[1]);
+    g.stroke();
+  }
 }
 
 function drawSpark() {
