@@ -262,6 +262,10 @@ class Engine:
         r = self.profile.report
         return r.get("cam_points", 0.0) >= VISION_TRUST_POINTS and r.get("cam_loo_err_uv", 1.0) <= VISION_TRUST_LOO_UV
 
+    def vision_active(self) -> bool:
+        """A camera is running and the webcam is switched on (it is off by default)."""
+        return self.vision is not None and self.cfg.vision.enabled
+
     def _vision_latest(self, now: float) -> VisionResult | None:
         if self.vision is None or not self.cfg.vision.enabled:
             return None
@@ -973,6 +977,7 @@ class Engine:
                 },
                 "vision": {
                     "enabled": self.cfg.vision.enabled,
+                    "active": self.vision_active(),
                     "backend": vstats.get("backend"),
                     "camera": vstats.get("camera"),
                     "error": vstats.get("error"),
@@ -1005,6 +1010,7 @@ class Engine:
                         "fast_gain", "one_euro_min_cutoff", "one_euro_beta", "recoil_damping", "h_span_deg",
                         "v_span_deg", "recenter_flick_enabled")},
                     "scroll": {"natural": self.cfg.scroll.natural, "wheel_units_per_px": self.cfg.scroll.wheel_units_per_px},
+                    "vision": {"enabled": self.cfg.vision.enabled},
                 },
             }
 
@@ -1016,6 +1022,8 @@ class Engine:
                     mode = PointerMode(cmd.get("mode"))
                 except ValueError:
                     return {"ok": False, "error": "unknown mode"}
+                if mode is PointerMode.WEBCAM_ONLY and not self.vision_active():
+                    return {"ok": False, "error": "the webcam is off (turn it on in Settings > Advanced, then restart)"}
                 self.cfg.pointer.mode = mode
                 if self.clutch.state is ClutchState.AIMING:
                     # Switch without a jump: anchor every mode to where the cursor is now.
@@ -1083,6 +1091,7 @@ class Engine:
                     "fast_gain", "one_euro_min_cutoff", "one_euro_beta", "recoil_damping", "h_span_deg",
                     "v_span_deg", "recenter_flick_enabled"},
         "scroll": {"natural", "wheel_units_per_px"},
+        "vision": {"enabled"},  # turning it off applies at once; turning it on needs a restart
     }
 
     def _set_setting(self, section: str, key: str, value: Any) -> dict[str, Any]:
@@ -1109,6 +1118,8 @@ class Engine:
             self._configure_filters()
         if section == "pointer" and key == "style" and self.clutch.state is ClutchState.AIMING:
             self._anchor_all(self._current_cursor_uv(), self._vision_latest(self.clock()))
+        if section == "vision" and not self.vision_active() and self.cfg.pointer.mode is PointerMode.WEBCAM_ONLY:
+            self.cfg.pointer.mode = PointerMode.FUSED_NN
         if section == "pointer" and key in ("h_span_deg", "v_span_deg") and self.profile is None:
             self.mapping = RayMapping(self.cfg.pointer.h_span_deg, self.cfg.pointer.v_span_deg)
         self._persist()

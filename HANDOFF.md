@@ -16,7 +16,7 @@ third real-phone test addressed in Milestone 8).
 | 7 | Fixes from the first real iPhone test: relative pointing, webcam trust gate, steadier calibration, wider camera view, everyday recording + personal fine-tuning | done | `test_motion`, `test_personal`, updated `test_calibration`; HUD checked in a browser; real Brio at 640x360 / 30 fps |
 | 8 | Third real-phone test: double-tap = double-click, thumb-reach deck layout, quick moves land with the phone | done | `test_motion` (double-click, landing), replay of the 15:14 recording, deck checked at 440x956 in a browser |
 
-Test suite: **99 passed**, 2 deselected (`hardware` marker: real SendInput, real webcam; both pass).
+Test suite: **102 passed**, 2 deselected (`hardware` marker: real SendInput, real webcam; both pass).
 
 ## What the first real test showed (and what changed)
 
@@ -117,6 +117,26 @@ Point style was stable when held still. Feedback: the scroll pad was out of thum
   | Motion while holding still | 10.7 px/s | 10.6 px/s |
 
   The slow-move precision test (a 4° glide moves well under 1:1) still passes.
+
+## Webcam off by default (settings v5)
+
+Point style ran on phone sensors alone in every real session. The webcam never passed the
+calibration trust gate (camera LOO error 0.41–0.55 against the 0.15 limit), because at a desk the
+phone and hand sit below its view. Its only remaining effect was the sideways-phone vote, which moved
+the landscape-pause angle by up to ±6° from mostly noise. It also cost a 30 fps CPU thread.
+
+- `vision.enabled` now defaults to `false`, and migration v5 flips the old saved default. With it
+  off, the app doesn't open the camera.
+- The HUD hides the webcam card, the `WEBCAM_ONLY` estimator and the vision latency/rate rows unless
+  a camera is running (`vision.active` in the snapshot).
+- **Settings > Advanced > Use the webcam** turns it back on after a restart. Turning it off applies at
+  once, and if `WEBCAM_ONLY` was selected the engine falls back to `FUSED_NN`.
+- No retraining was needed. The intent TCN, and the personal fine-tunes of it, take only IMU and
+  click features, and recordings never held camera data. `FusionPointerNet` was only ever applied
+  with a trusted webcam in laser-pointer style.
+- The camera code is still in place. Removing it entirely is a possible later step if it isn't
+  missed: `wandpoint/vision`, the fusion net's camera inputs, `WEBCAM_ONLY`, and the OpenCV and
+  MediaPipe dependencies.
 
 ## Key numbers (this laptop: Core Ultra 7 155H, CPU only)
 

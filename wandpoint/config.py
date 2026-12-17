@@ -18,7 +18,7 @@ from wandpoint import STATE_DIR
 
 log = logging.getLogger(__name__)
 
-SETTINGS_VERSION = 4
+SETTINGS_VERSION = 5
 
 
 class PointerMode(str, Enum):
@@ -93,7 +93,10 @@ class ScrollConfig:
 
 @dataclass
 class VisionConfig:
-    enabled: bool = True
+    # Off by default: at a desk the phone is out of the webcam's view, so the camera never earned
+    # trust in calibration and only added noise (a sideways-phone vote nudging the pause angle).
+    # Turn on (and restart) to use it when standing back from the screen in laser-pointer style.
+    enabled: bool = False
     camera_name_hint: str = "Brio"
     camera_index: int = -1  # -1 = resolve by name hint, else explicit DirectShow index
     # The Brio 101 only negotiates YUY2 through DirectShow, which caps larger modes at 5 fps.
@@ -158,6 +161,10 @@ def migrate_settings(data: dict[str, Any]) -> dict[str, Any]:
         pointer = data.get("pointer", {})
         if pointer.get("point_pull_deg") == 2.5:  # the v3 default: quick moves landed short of the phone
             pointer["point_pull_deg"] = 1.2
+    if version < 5:
+        vision = data.get("vision", {})
+        if vision.get("enabled") is True:  # the v4 default (there was no switch for it), not a user choice
+            vision["enabled"] = False
     if version < SETTINGS_VERSION:
         log.info("migrated settings from version %d to %d", version, SETTINGS_VERSION)
     data["settings_version"] = SETTINGS_VERSION

@@ -29,6 +29,7 @@ def test_full_stack(tmp_path, ckpt_dir):
     async def scenario():
         loop = asyncio.get_running_loop()
         cfg = AppConfig()
+        cfg.vision.enabled = True  # exercise the optional webcam path end to end
         backend = RecordingMouseBackend()
         profile = CalibrationProfile(RayMapping(36.0, 21.0), CamMapping(), (0.0, 15.0), (0.4, 0.6, 0.12),
                                      None, "TEST")

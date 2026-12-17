@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-  <div class="brand">WandPoint <span class="dim">telemetry &amp; ablation HUD</span></div>
+  <div class="brand">WandPoint <span class="dim">HUD</span></div>
   <div class="hdr-right">
     <span id="phone" class="chip bad">phone offline</span>
     <span id="state" class="chip">--</span>
@@ -21,9 +21,9 @@
 
 <main>
   <section class="col">
-    <div class="card">
-      <h2>Webcam anchor</h2>
-      <img id="video" src="/hud/video.mjpg" alt="webcam with anchor overlay">
+    <div class="card hidden" id="camcard">
+      <h2>Webcam anchor <span class="h2note">optional</span></h2>
+      <img id="video" alt="webcam with anchor overlay">
       <div class="kv" id="visionkv"></div>
     </div>
     <div class="card">
@@ -40,27 +40,31 @@
     <div class="card">
       <h2>Pointing style</h2>
       <div class="seg" id="styles">
-        <button data-style="point"><b>Point (default)</b><small>cursor follows where the phone points &middot; locks when you hold still &middot; slows for fine moves</small></button>
-        <button data-style="relative"><b>Air mouse</b><small>cursor moves by how far you turn, like a TV remote &middot; not tied to where you point</small></button>
-        <button data-style="absolute"><b>Laser pointer</b><small>cursor sits exactly where the phone points &middot; shows hand sway</small></button>
+        <button data-style="point"><b>Point <span class="tag">default</span></b><small>Follows where the phone points. Locks when you hold still, slows for fine moves.</small></button>
+        <button data-style="relative"><b>Air mouse</b><small>Moves by how far you turn, like a TV remote. Not tied to where you point.</small></button>
+        <button data-style="absolute"><b>Laser pointer</b><small>Sits exactly where the phone points. Shows hand sway.</small></button>
       </div>
       <div id="motion"></div>
-      <h2 class="gap">Live ablation</h2>
-      <div class="seg" id="modes">
-        <button data-mode="FUSED_NN"><b>FUSED_NN</b><small>TCN-cleaned gyro + recoil gate (+ webcam in absolute)</small></button>
-        <button data-mode="IMU_ONLY"><b>IMU_ONLY</b><small>raw gyro: recoil &amp; noise</small></button>
-        <button data-mode="WEBCAM_ONLY"><b>WEBCAM_ONLY</b><small>30 fps anchor: jitter</small></button>
+    </div>
+
+    <div class="card">
+      <h2>Live cursor <span class="h2note">last 1.5 s of each estimator</span></h2>
+      <canvas id="traces"></canvas>
+      <div class="seg modes" id="modes">
+        <button data-mode="FUSED_NN"><b><i class="dot fused"></i>FUSED_NN</b><small>Neural-cleaned gyro with click-recoil gate</small></button>
+        <button data-mode="IMU_ONLY"><b><i class="dot imu"></i>IMU_ONLY</b><small>Raw gyro, for comparison</small></button>
+        <button data-mode="WEBCAM_ONLY" class="hidden"><b><i class="dot cam"></i>WEBCAM_ONLY</b><small>Webcam hand anchor, for comparison</small></button>
       </div>
+      <div class="note">The highlighted estimator drives the real cursor; the others are drawn for comparison.</div>
+    </div>
+
+    <div class="card">
+      <h2>Calibration &amp; tools</h2>
       <div class="actions">
-        <button id="recenter">Recenter</button>
         <button id="calibrate" class="primary">Calibrate (9 points)</button>
+        <button id="recenter">Recenter</button>
         <button id="clearcal">Clear calibration</button>
         <button id="record">Start recording</button>
-      </div>
-      <canvas id="traces" width="960" height="540"></canvas>
-      <div class="legend">
-        <span class="l fused">FUSED_NN</span><span class="l imu">IMU_ONLY</span><span class="l cam">WEBCAM_ONLY</span>
-        <span class="dim">trails = last 1.5 s of each estimator; the selected one drives the cursor</span>
       </div>
       <div class="kv" id="calkv"></div>
     </div>
@@ -70,11 +74,12 @@
     <div class="card">
       <h2>Latency breakdown</h2>
       <div id="lat"></div>
-      <canvas id="spark" width="360" height="70"></canvas>
+      <div class="sparkhead"><span>end-to-end estimate, last 12 s</span><span id="sparkmax" class="mono"></span></div>
+      <canvas id="spark"></canvas>
       <div class="kv" id="ratekv"></div>
     </div>
     <div class="card">
-      <h2>Your model (learns from everyday use)</h2>
+      <h2>Your model <span class="h2note">learns from everyday use</span></h2>
       <div class="kv" id="personal"></div>
       <div class="actions">
         <button id="retrain">Retrain now</button>
@@ -87,13 +92,14 @@
     </div>
     <div class="card">
       <h2>Clutch</h2>
-      <canvas id="tilt" width="360" height="54"></canvas>
+      <canvas id="tilt"></canvas>
+      <div class="axis"><span>0° portrait</span><span>90° landscape</span></div>
       <div class="kv" id="tiltkv"></div>
     </div>
     <div class="card">
       <h2>Settings</h2>
+      <label class="row"><span>Target monitor</span><select id="monitor"></select></label>
       <div id="settings"></div>
-      <label class="row">Target monitor <select id="monitor"></select></label>
     </div>
   </section>
 </main>

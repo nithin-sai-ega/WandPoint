@@ -69,6 +69,8 @@ class Rig:
 def make_rig(cfg: AppConfig | None = None, *, intent=None, fusion=None, profile=None, vision=None,
              clock=None, auto_record_dir: Path | None = None) -> Rig:
     cfg = cfg or AppConfig()
+    if vision is not None:
+        cfg.vision.enabled = True  # the webcam is off by default; tests that pass one mean to use it
     clock = clock or SimClock()
     backend = RecordingMouseBackend()
     eng = Engine(cfg, MouseController(backend), [FAKE_MONITOR], intent=intent, fusion=fusion, profile=profile,

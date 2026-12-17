@@ -10,14 +10,16 @@ thumb: LEFT and a tall scroll strip fill the lower part, with RIGHT, drag lock a
   pointer acceleration. A hand holding still gives a still cursor, and nothing drifts over time.
 - **Learns your hand.** Small PyTorch models remove click recoil and sensor noise. They fine-tune
   themselves in the background on your everyday use, with no training session needed.
-- **Optional webcam anchor.** A webcam on top of the monitor tracks your hand and face. It helps the
-  absolute (laser-pointer) style when calibration shows it can see your hand well, and it is
-  ignored when it can't.
+- **Optional webcam anchor (off by default).** At a desk the phone is out of the webcam's view, so
+  the phone's own sensors do all the work. If you stand back from the screen in laser-pointer style,
+  you can switch the webcam on (HUD Settings > Advanced, then restart). It tracks your hand and is
+  used only when calibration shows it can see your hand well.
 - **Ergonomic clutch.** Rotating the phone toward landscape pauses the cursor, with hysteresis and
   debounce. Laying it flat on the desk also pauses it. Scrolling freezes the cursor, and when you
   resume the cursor continues from where it stopped instead of jumping.
 - **Desktop HUD.** Shows live traces from all three estimators, a per-stage latency breakdown,
-  neural-net outputs, the webcam overlay with tracking boxes, an ablation switch and a settings panel.
+  neural-net outputs, an ablation switch and a settings panel. The webcam view and its estimator
+  appear only when the webcam is on.
 
 ```
  iPhone (Safari)                              Windows PC
@@ -37,7 +39,8 @@ thumb: LEFT and a tall scroll strip fill the lower part, with RIGHT, drag lock a
 
 - Windows 10/11, Python 3.11+ (developed on 3.13)
 - An iPhone on the same Wi-Fi network (iOS 16+; haptics need iOS 18)
-- A USB webcam mounted top-center on the target monitor (optional, but needed for fusion)
+- Optional: a USB webcam mounted top-center on the target monitor (off by default; only useful when
+  standing back from the screen)
 
 ## Install
 
@@ -82,7 +85,7 @@ The console prints a QR code and the HUD opens in your browser.
    - You don't need to redo it after reconnecting. iPhone Safari restarts its compass heading on
      every page load, so WandPoint re-aligns the heading when the phone connects and keeps the
      calibrated pitch, which is measured against gravity.
-   - The webcam is optional. It doesn't need to see the phone or your hand.
+   - The webcam is off by default and isn't needed.
 
 Windows Firewall may ask about Python the first time. Allow it on **private** networks.
 
@@ -163,6 +166,7 @@ The HUD draws all three estimators at the same time. The selected one drives the
 - **IMU_ONLY.** Raw gyro, with no recoil gate. In absolute style you'll see it jump on every click and
   slowly drift.
 - **WEBCAM_ONLY.** Hand position from the webcam alone: absolute but coarse, and limited to 30 fps.
+  Only available when the webcam is on.
 
 ## Commands
 

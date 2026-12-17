@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 
 from wandpoint import CHECKPOINT_DIR, REPO_ROOT
-from wandpoint.config import AppConfig
+from wandpoint.config import AppConfig, PointerMode
 from wandpoint.desktop.monitors import enumerate_monitors, set_dpi_awareness, virtual_screen
 from wandpoint.desktop.win32_input import MouseBackend, MouseController, RecordingMouseBackend, Win32MouseBackend
 from wandpoint.engine import Engine
@@ -107,6 +107,8 @@ async def run_app(cfg: AppConfig, *, dry_run: bool = False, vision: bool = True,
 
         camera = CameraThread(cfg.vision, on_frame=lambda: loop.call_soon_threadsafe(engine.on_vision_frame))
         engine.vision = camera
+    if camera is None and cfg.pointer.mode is PointerMode.WEBCAM_ONLY:
+        cfg.pointer.mode = PointerMode.FUSED_NN  # nothing would drive the cursor without a camera
 
     server = WandServer(
         engine, host=cfg.server.host, https_port=cfg.server.https_port, http_port=cfg.server.http_port,

@@ -60,6 +60,8 @@ function render() {
   $('record').classList.toggle('rec', s.recording);
   $('calibrate').textContent = s.calibration ? `Calibrating ${s.calibration.index}/${s.calibration.total} (cancel)` : 'Calibrate (9 points)';
 
+  const cam = !!(s.vision && s.vision.active);
+  renderCamera(cam);
   const L = s.latency;
   bars($('lat'), [
     ['network (RTT/2)', L.net_oneway_ms],
@@ -68,14 +70,16 @@ function render() {
     ['pipeline p95', L.pipeline_ms.p95],
     ['TCN inference', L.infer_ms.mean],
     ['fusion net', L.fusion_ms.mean],
-    ['vision / frame', L.vision_ms],
+    ...(cam ? [['vision / frame', L.vision_ms]] : []),
     ['est. end-to-end', L.e2e_est_ms, 'total'],
   ], 40);
   sparkHist.push(L.e2e_est_ms); if (sparkHist.length > 180) sparkHist.shift();
   drawSpark();
   kv($('ratekv'), [
-    ['IMU rate', `${fmt(s.rates.imu_hz, 0)} Hz`], ['webcam', `${fmt(s.rates.vision_fps, 1)} fps`],
-    ['RTT', `${fmt(L.rtt_ms)} ms`], ['vision age', L.vision_age_ms === null ? '--' : `${fmt(L.vision_age_ms, 0)} ms`],
+    ['IMU rate', `${fmt(s.rates.imu_hz, 0)} Hz`],
+    ...(cam ? [['webcam', `${fmt(s.rates.vision_fps, 1)} fps`]] : []),
+    ['RTT', `${fmt(L.rtt_ms)} ms`],
+    ...(cam ? [['vision age', L.vision_age_ms === null ? '--' : `${fmt(L.vision_age_ms, 0)} ms`]] : []),
     ['packets / clicks', `${s.packets} / ${s.clicks}`],
   ]);
 
@@ -111,7 +115,7 @@ function render() {
   ] : [['calibration', s.calibrated ? 'active' : (s.style === 'relative'
     ? 'optional in air-mouse style (it only sets the turn-to-screen span)'
     : 'recommended: point at the 9 targets once so the cursor lands where you point')]]);
-  if (rep && s.calibrated && s.style === 'absolute') {
+  if (rep && s.calibrated && s.style === 'absolute' && cam) {
     $('calkv').insertAdjacentHTML('beforeend', `<span class="k">webcam (optional)</span><span>${s.vision_trusted
       ? 'helping: it saw your hand clearly during calibration' : 'not used: it could not see your hand clearly, which is fine'}</span>`);
   }
@@ -119,6 +123,7 @@ function render() {
 
   const now = performance.now() / 1000;
   for (const [m, uv] of Object.entries(s.traces)) {
+    if (m === 'WEBCAM_ONLY' && !cam) { trails[m].length = 0; continue; }
     trails[m].push([now, uv[0], uv[1]]);
     while (trails[m].length && now - trails[m][0][0] > TRAIL_S) trails[m].shift();
   }
@@ -128,11 +133,23 @@ function render() {
   syncMonitors(s);
 }
 
+// Canvases are sized to their on-screen box times the display's pixel ratio every frame, so lines
+// stay sharp at any window size or Windows scaling. All text lives in HTML, never in a canvas.
+function fitCanvas(c) {
+  const r = c.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const g = c.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, r.width, r.height);
+  return [g, r.width, r.height];
+}
+
 function drawTraces(active) {
-  const c = $('traces'); const g = c.getContext('2d');
-  const W = c.width, H = c.height, pad = 24;
-  g.clearRect(0, 0, W, H);
-  g.strokeStyle = '#2a3340'; g.lineWidth = 2;
+  const [g, W, H] = fitCanvas($('traces'));
+  const pad = 14;
+  g.strokeStyle = '#2a3340'; g.lineWidth = 1.5;
   g.strokeRect(pad, pad, W - 2 * pad, H - 2 * pad);
   g.strokeStyle = '#161c25'; g.lineWidth = 1;
   for (let i = 1; i < 4; i++) {
@@ -175,52 +192,65 @@ function smoothTrail(g, xy, base) {
 }
 
 function drawSpark() {
-  const c = $('spark'); const g = c.getContext('2d');
-  g.clearRect(0, 0, c.width, c.height);
+  const [g, W, H] = fitCanvas($('spark'));
   const max = Math.max(30, ...sparkHist);
-  g.strokeStyle = '#3ccf7a'; g.lineWidth = 1.5; g.beginPath();
+  $('sparkmax').textContent = `scale 0–${max.toFixed(0)} ms`;
+  g.strokeStyle = '#3ccf7a'; g.lineWidth = 1.5; g.lineJoin = 'round'; g.beginPath();
   sparkHist.forEach((v, i) => {
-    const x = i / 179 * c.width, y = c.height - (v / max) * (c.height - 4) - 2;
+    const x = i / 179 * W, y = H - (v / max) * (H - 4) - 2;
     if (i) g.lineTo(x, y); else g.moveTo(x, y);
   });
   g.stroke();
-  g.fillStyle = '#808a98'; g.font = '11px Segoe UI';
-  g.fillText(`e2e est. (max ${max.toFixed(0)} ms)`, 4, 12);
 }
 
 function drawTilt(t) {
-  const c = $('tilt'); const g = c.getContext('2d');
-  const W = c.width, H = c.height;
-  g.clearRect(0, 0, W, H);
-  const x = (deg) => 6 + (W - 12) * Math.min(deg, 90) / 90;
-  g.fillStyle = '#1a2029'; g.fillRect(6, 18, W - 12, 14);
-  g.fillStyle = 'rgba(240,180,41,.25)'; g.fillRect(x(t.engage_deg), 18, x(90) - x(t.engage_deg), 14);
-  g.fillStyle = 'rgba(60,207,122,.2)'; g.fillRect(6, 18, x(t.release_deg) - 6, 14);
-  g.fillStyle = '#e6e9ee'; g.fillRect(x(t.landscape_deg) - 2, 12, 4, 26);
-  g.fillStyle = '#808a98'; g.font = '11px Segoe UI';
-  g.fillText('0° portrait', 6, 50); g.fillText('90° landscape', W - 80, 50);
+  const [g, W] = fitCanvas($('tilt'));
+  const x = (deg) => 2 + (W - 4) * Math.min(deg, 90) / 90;
+  g.fillStyle = '#1a2029'; g.fillRect(2, 8, W - 4, 14);
+  g.fillStyle = 'rgba(240,180,41,.25)'; g.fillRect(x(t.engage_deg), 8, x(90) - x(t.engage_deg), 14);
+  g.fillStyle = 'rgba(60,207,122,.2)'; g.fillRect(2, 8, x(t.release_deg) - 2, 14);
+  g.fillStyle = '#e6e9ee'; g.fillRect(x(t.landscape_deg) - 1.5, 2, 3, 26);
 }
 
+// [section, key, label, min, max, step] grouped under headings; 'bool' rows are checkboxes.
 const SETTINGS = [
-  ['clutch', 'landscape_engage_deg', 'pause at landscape angle (°)', 30, 85, 1],
-  ['clutch', 'landscape_release_deg', 'resume below angle (°)', 10, 70, 1],
-  ['clutch', 'debounce_ms', 'pause debounce (ms)', 0, 400, 10],
-  ['clutch', 'flat_enabled', 'pause when phone lies flat & still', 'bool'],
-  ['clutch', 'scroll_freezes_cursor', 'freeze cursor while scrolling', 'bool'],
-  ['pointer', 'point_pull_deg', 'catch-up after quick moves, deg (point; lower = snappier)', 0.4, 6, 0.1],
-  ['pointer', 'sensitivity', 'sensitivity (air mouse)', 0.3, 3, 0.05],
-  ['pointer', 'still_threshold_dps', 'still threshold °/s (auto-tuned)', 0.5, 5, 0.1],
-  ['pointer', 'precision_gain', 'slow-move precision gain (point + air mouse)', 0.1, 1, 0.05],
-  ['pointer', 'fast_gain', 'fast-flick gain (air mouse)', 0.5, 3, 0.1],
-  ['pointer', 'one_euro_min_cutoff', 'One-Euro min cutoff Hz (absolute)', 0.1, 5, 0.1],
-  ['pointer', 'one_euro_beta', 'One-Euro speed beta (absolute)', 0, 40, 0.5],
-  ['pointer', 'recoil_damping', 'recoil damping', 0, 1, 0.02],
-  ['pointer', 'h_span_deg', 'uncalibrated yaw span (°)', 10, 90, 1],
-  ['pointer', 'v_span_deg', 'uncalibrated pitch span (°)', 6, 60, 1],
-  ['pointer', 'recenter_flick_enabled', 'wrist-flick recenter gesture', 'bool'],
-  ['scroll', 'natural', 'natural scrolling', 'bool'],
-  ['scroll', 'wheel_units_per_px', 'scroll speed', 0.5, 8, 0.1],
+  ['Pointing'],
+  ['pointer', 'point_pull_deg', 'Catch-up after quick moves (°, point; lower = snappier)', 0.4, 6, 0.1],
+  ['pointer', 'precision_gain', 'Slow-move precision gain', 0.1, 1, 0.05],
+  ['pointer', 'still_threshold_dps', 'Hold-still threshold (°/s, auto-tuned)', 0.5, 5, 0.1],
+  ['pointer', 'sensitivity', 'Sensitivity (air mouse)', 0.3, 3, 0.05],
+  ['pointer', 'fast_gain', 'Fast-flick gain (air mouse)', 0.5, 3, 0.1],
+  ['pointer', 'recoil_damping', 'Click-recoil damping', 0, 1, 0.02],
+  ['Pause & scroll'],
+  ['clutch', 'landscape_engage_deg', 'Pause at landscape angle (°)', 30, 85, 1],
+  ['clutch', 'landscape_release_deg', 'Resume below angle (°)', 10, 70, 1],
+  ['clutch', 'debounce_ms', 'Pause debounce (ms)', 0, 400, 10],
+  ['clutch', 'flat_enabled', 'Pause when the phone lies flat and still', 'bool'],
+  ['clutch', 'scroll_freezes_cursor', 'Freeze the cursor while scrolling', 'bool'],
+  ['scroll', 'natural', 'Natural scrolling', 'bool'],
+  ['scroll', 'wheel_units_per_px', 'Scroll speed', 0.5, 8, 0.1],
+  ['Advanced'],
+  ['pointer', 'one_euro_min_cutoff', 'One-Euro min cutoff (Hz, laser pointer)', 0.1, 5, 0.1],
+  ['pointer', 'one_euro_beta', 'One-Euro speed beta (laser pointer)', 0, 40, 0.5],
+  ['pointer', 'h_span_deg', 'Uncalibrated yaw span (°)', 10, 90, 1],
+  ['pointer', 'v_span_deg', 'Uncalibrated pitch span (°)', 6, 60, 1],
+  ['pointer', 'recenter_flick_enabled', 'Wrist-flick recenter gesture', 'bool'],
+  ['vision', 'enabled', 'Use the webcam (optional; restart WandPoint after turning it on)', 'bool'],
 ];
+
+function stepDecimals(step) { const s = String(step); return s.includes('.') ? s.split('.')[1].length : 0; }
+
+// The webcam is optional and off by default: its card, estimator and stats only appear when a
+// camera is actually running. The video stream is only requested while the card is shown.
+let camShown = null;
+function renderCamera(on) {
+  if (on === camShown) return;
+  camShown = on;
+  $('camcard').classList.toggle('hidden', !on);
+  $('video').src = on ? '/hud/video.mjpg' : '';
+  document.querySelector('#modes [data-mode="WEBCAM_ONLY"]').classList.toggle('hidden', !on);
+  $('modes').classList.toggle('no-cam', !on);
+}
 
 function renderMotion(s) {
   const m = s.motion;
@@ -259,16 +289,24 @@ function buildSettings(s) {
   const el = $('settings');
   el.innerHTML = '';
   for (const [sec, key, label, min, max, step] of SETTINGS) {
-    const row = document.createElement('label'); row.className = 'row';
+    if (key === undefined) {
+      const h = document.createElement('h3'); h.textContent = sec; el.appendChild(h);
+      continue;
+    }
+    const row = document.createElement('label');
     const val = s.settings[sec][key];
     if (min === 'bool') {
+      row.className = 'row check';
       row.innerHTML = `<span>${label}</span><input type="checkbox" ${val ? 'checked' : ''}>`;
       row.querySelector('input').onchange = (e) => send({ cmd: 'set_setting', section: sec, key, value: e.target.checked });
     } else {
-      row.innerHTML = `<span>${label} <b class="mono">${val}</b></span><input type="range" min="${min}" max="${max}" step="${step}" value="${val}">`;
+      const d = stepDecimals(step);
+      row.className = 'row slider';
+      row.innerHTML = `<span>${label}</span><b class="val">${Number(val).toFixed(d)}</b>` +
+        `<input type="range" min="${min}" max="${max}" step="${step}" value="${val}">`;
       const b = row.querySelector('b');
       const inp = row.querySelector('input');
-      inp.oninput = () => { b.textContent = inp.value; };
+      inp.oninput = () => { b.textContent = Number(inp.value).toFixed(d); };
       inp.onchange = () => send({ cmd: 'set_setting', section: sec, key, value: Number(inp.value) });
     }
     el.appendChild(row);

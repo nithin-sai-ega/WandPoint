@@ -268,11 +268,38 @@ def test_settings_migration_moves_old_default_to_point_style():
     assert migrate_settings(v2)["pointer"]["style"] == "point"
     chosen = {"settings_version": 2, "pointer": {"style": "absolute"}}
     assert migrate_settings(chosen)["pointer"]["style"] == "absolute"
-    assert migrate_settings({"settings_version": 2})["settings_version"] == SETTINGS_VERSION == 4
+    assert migrate_settings({"settings_version": 2})["settings_version"] == SETTINGS_VERSION == 5
     v3 = {"settings_version": 3, "pointer": {"point_pull_deg": 2.5}}
     assert migrate_settings(v3)["pointer"]["point_pull_deg"] == 1.2
     tuned = {"settings_version": 3, "pointer": {"point_pull_deg": 4.0}}
     assert migrate_settings(tuned)["pointer"]["point_pull_deg"] == 4.0
+
+
+def test_webcam_is_off_by_default_and_old_default_is_migrated():
+    from wandpoint.config import migrate_settings
+
+    assert AppConfig().vision.enabled is False
+    assert migrate_settings({"settings_version": 4, "vision": {"enabled": True}})["vision"]["enabled"] is False
+
+
+def test_webcam_off_hides_it_from_the_cursor(rig):
+    """With no camera, the webcam-only estimator can't be chosen and the HUD is told to hide it."""
+    eng = rig.engine
+    assert not eng.vision_active()
+    assert not eng.hud_command({"cmd": "set_mode", "mode": "WEBCAM_ONLY"})["ok"]
+    assert eng.cfg.pointer.mode is PointerMode.FUSED_NN
+    snap = eng.hud_snapshot()
+    assert snap["vision"]["active"] is False and snap["settings"]["vision"] == {"enabled": False}
+
+
+def test_turning_the_webcam_off_live_stops_using_it():
+    clock = SimClock()
+    rig = make_rig(vision=FakeVision(clock, hand=Anchor(0.5, 0.5, 0.2, 0.9)), clock=clock)
+    eng = rig.engine
+    assert eng.hud_command({"cmd": "set_mode", "mode": "WEBCAM_ONLY"})["ok"]
+    assert eng.hud_command({"cmd": "set_setting", "section": "vision", "key": "enabled", "value": False})["ok"]
+    assert not eng.vision_active() and eng.cfg.pointer.mode is PointerMode.FUSED_NN
+    assert eng._vision_latest(clock.t) is None  # no more clutch vote or anchors from the camera
 
 
 def test_point_style_quick_move_lands_where_the_phone_points():
