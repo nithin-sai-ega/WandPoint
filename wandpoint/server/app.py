@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +26,32 @@ from wandpoint.protocol import PingPacket, ProtocolError, decode, encode_pong
 from wandpoint.server.certs import CertPaths, ensure_server_cert, server_ssl_context
 from wandpoint.server.netinfo import all_lan_ips, hostname
 from wandpoint.server.qr import svg_qr
+
+_ASSET_RE = re.compile(r'(?P<attr>(?:href|src)=")(?P<prefix>/(?:hud/)?static/)(?P<name>[\w./-]+?)(?P<q>\?v=\w+)?"')
+
+
+def versioned_page(page: Path, prefix: str, asset_dir: Path) -> web.Response:
+    """Serve an HTML page whose CSS/JS links carry the file's modification time (``?v=...``).
+
+    The page itself is never cached, but Safari caches the scripts and stylesheets it links to and
+    can keep using an old copy after an update (an old stylesheet on a new page scrambles the
+    layout). A changed file gets a new URL, so a reload always fetches the current one."""
+    def stamp(m: re.Match[str]) -> str:
+        if m.group("prefix") != prefix:
+            return m.group(0)
+        f = asset_dir / m.group("name")
+        if not f.is_file():
+            return m.group(0)
+        return f'{m.group("attr")}{prefix}{m.group("name")}?v={f.stat().st_mtime_ns:x}"'
+
+    html = _ASSET_RE.sub(stamp, page.read_text(encoding="utf-8"))
+    return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+async def _revalidate_static(request: web.Request, response: web.StreamResponse) -> None:
+    """Static files may be cached but must be re-checked (cheap 304s on the LAN)."""
+    if "/static/" in request.path:
+        response.headers["Cache-Control"] = "no-cache"
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +136,7 @@ class WandServer:
         app.router.add_get("/ws", self._phone_ws)
         app.router.add_get("/WandPoint-CA.cer", self._ca_cert)
         app.router.add_static("/static/", WEB_CLIENT_DIR, show_index=False)
+        app.on_response_prepare.append(_revalidate_static)
         return app
 
     def _http_app(self) -> web.Application:
@@ -120,6 +148,7 @@ class WandServer:
         app.router.add_get("/hud/ws", self._hud_ws)
         app.router.add_get("/hud/video.mjpg", self._hud_video)
         app.router.add_static("/hud/static/", WEB_CLIENT_DIR / "hud", show_index=False)
+        app.on_response_prepare.append(_revalidate_static)
         return app
 
     @web.middleware
@@ -175,9 +204,7 @@ class WandServer:
 
     # ------------------------------------------------------------ phone side
     async def _phone_index(self, request: web.Request) -> web.StreamResponse:
-        resp = web.FileResponse(WEB_CLIENT_DIR / "index.html")
-        resp.headers["Cache-Control"] = "no-store"
-        return resp
+        return versioned_page(WEB_CLIENT_DIR / "index.html", "/static/", WEB_CLIENT_DIR)
 
     async def _ca_cert(self, request: web.Request) -> web.StreamResponse:
         return web.Response(
@@ -256,9 +283,7 @@ class WandServer:
         return web.Response(text=svg_qr(target), content_type="image/svg+xml")
 
     async def _hud_index(self, request: web.Request) -> web.StreamResponse:
-        resp = web.FileResponse(WEB_CLIENT_DIR / "hud" / "index.html")
-        resp.headers["Cache-Control"] = "no-store"
-        return resp
+        return versioned_page(WEB_CLIENT_DIR / "hud" / "index.html", "/hud/static/", WEB_CLIENT_DIR / "hud")
 
     async def _hud_ws(self, request: web.Request) -> web.StreamResponse:
         ws = web.WebSocketResponse(heartbeat=10.0)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import ssl
 import time
 
@@ -63,7 +64,15 @@ def test_https_wss_end_to_end(server_rig):
             http = f"http://127.0.0.1:{srv.info.http_port}"
             async with aiohttp.ClientSession() as s:
                 async with s.get(https + "/", ssl=ctx) as r:
-                    assert r.status == 200 and "WandPoint" in await r.text()
+                    page = await r.text()
+                    assert r.status == 200 and "WandPoint" in page
+                    assert r.headers["Cache-Control"] == "no-store"
+                    # Asset links carry a version so Safari never pairs a new page with an old stylesheet.
+                    m = re.search(r'href="(/static/style\.css\?v=\w+)"', page)
+                    assert m and re.search(r'src="/static/app\.js\?v=\w+"', page)
+                async with s.get(https + m.group(1), ssl=ctx) as r:
+                    assert r.status == 200 and r.headers["Cache-Control"] == "no-cache"
+                    assert "grid-template-areas" in await r.text()
                 async with s.get(https + "/static/app.js", ssl=ctx) as r:
                     assert r.status == 200
                 async with s.get(http + "/") as r:
@@ -74,7 +83,7 @@ def test_https_wss_end_to_end(server_rig):
                 async with s.get(http + "/qr.svg") as r:
                     assert "<svg" in await r.text()
                 async with s.get(http + "/hud") as r:
-                    assert r.status == 200
+                    assert r.status == 200 and re.search(r'src="/hud/static/hud\.js\?v=\w+"', await r.text())
 
                 sim = PhoneSimulator()
                 async with s.ws_connect(f"wss://127.0.0.1:{srv.info.https_port}/ws", ssl=ctx) as ws:
