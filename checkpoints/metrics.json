@@ -1,0 +1,28 @@
+{
+  "imu_intent_tcn": {
+    "omega_rmse_dps": 1.2453961372375488,
+    "omega_rmse_raw_dps": 5.340565204620361,
+    "still_jitter_dps": 1.2395306825637817,
+    "still_jitter_raw_dps": 1.27305006980896,
+    "recoil_rmse_dps": 0.7231439352035522,
+    "recoil_rmse_raw_dps": 10.160011291503906,
+    "gate_f1": 0.991219818124804,
+    "state_acc": 0.99575,
+    "train_seconds": 100.38451120001264
+  },
+  "fusion_pointer": {
+    "uv_err_imu": 0.1672806590795517,
+    "uv_err_fused": 0.11267784237861633,
+    "uv_err_imu_vis": 0.1673947423696518,
+    "uv_err_fused_vis": 0.09407766908407211,
+    "uv_err_fused_novis": 0.15578001737594604,
+    "uv_err_imu_novis": 0.16701632738113403,
+    "train_seconds": 9.4853019999573
+  },
+  "onnx": {
+    "files": [
+      "imu_intent_tcn.onnx",
+      "fusion_pointer.onnx"
+    ]
+  }
+}
