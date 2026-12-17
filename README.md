@@ -98,6 +98,7 @@ Windows Firewall may ask about Python the first time. Allow it on **private** ne
 | Rotate toward landscape (≥ 55° for 150 ms) | Pause. Rotate back (≤ 35°) to resume from the same spot |
 | Lay the phone flat and still | Pause. Click and scroll still work |
 | ⌖ button | Recenter the cursor |
+| Layout button (next to ⌖) | Switch the deck between the thumb layout (LEFT + tall scroll strip at the bottom) and the original one (scroll pad on top). Remembered on the phone |
 | `Ctrl+Alt+W` on the PC | Turn cursor output on or off (safety switch) |
 
 All thresholds can be changed in the HUD's settings panel and are saved to `.wandpoint/settings.json`.

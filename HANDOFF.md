@@ -98,6 +98,11 @@ Point style was stable when held still. Feedback: the scroll pad was out of thum
   - DRAG LOCK and RIGHT side by side;
   - LEFT and a tall SCROLL strip on the right side, filling the lower part of the screen where a
     right thumb rests.
+  - A layout button in the status bar switches back to the original deck (`body.classic`, saved
+    in the phone's `localStorage`).
+  - The first try on the phone showed a scrambled deck. Safari had paired the new page with a cached
+    old `style.css`. The phone page and HUD now link assets as `?v=<mtime>`, and static files are
+    served `no-cache`.
 - **Quick moves landed short.** Replaying the 15:14 recording:
   - The point-style gain only reached 1:1 at 90°/s, and the catch-up pull was 2.5°.
   - Moves at 15–40°/s were scaled down, and the pull faded out before closing the gap.

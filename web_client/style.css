@@ -35,6 +35,26 @@ body { position: fixed; inset: 0; }
   padding: calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 10px);
 }
 
+/* Original layout (toggle in the status bar): scroll pad on top, big LEFT, RIGHT + DRAG LOCK below. */
+body.classic #deck {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: auto 1fr 1.3fr 0.62fr;
+  grid-template-areas:
+    "status status"
+    "scroll scroll"
+    "left   left"
+    "right  drag";
+}
+
+.iconbtn { display: flex; align-items: center; justify-content: center; padding: 0; }
+.iconbtn svg { width: 34px; height: 34px; }
+#recenter svg { fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; }
+#recenter svg .dot { fill: var(--accent); stroke: none; }
+#layoutbtn svg { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+#layoutbtn svg .hl { fill: rgba(77, 163, 255, .35); stroke: var(--accent); }
+#layoutbtn .ico-classic, body.classic #layoutbtn .ico-thumb { display: none; }
+body.classic #layoutbtn .ico-classic { display: block; }
+
 #statusbar { grid-area: status; }
 #drag { grid-area: drag; }
 #right { grid-area: right; }

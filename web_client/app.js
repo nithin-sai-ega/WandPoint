@@ -259,6 +259,26 @@ bindPress($('drag'), () => { setDragLock(!S.dragLocked, true); feedback(S.dragLo
 
 bindPress($('recenter'), () => { sendButton(BTN.RECENTER, ACT.PRESS); feedback(3000); }, () => {});
 
+// ------------------------------------------------------------------ layout
+// "thumb": LEFT + tall scroll strip in the lower part of the screen (default).
+// "classic": the original deck with the scroll pad on top. The choice is remembered on the phone.
+const LAYOUT_KEY = 'wandpoint.layout';
+function applyLayout(name) {
+  const classic = name === 'classic';
+  document.body.classList.toggle('classic', classic);
+  $('layoutbtn').setAttribute('aria-label', classic ? 'Switch to thumb layout' : 'Switch to original layout');
+}
+function savedLayout() {
+  try { return localStorage.getItem(LAYOUT_KEY) || 'thumb'; } catch (_) { return 'thumb'; }
+}
+applyLayout(savedLayout());
+bindPress($('layoutbtn'), () => {
+  const next = document.body.classList.contains('classic') ? 'thumb' : 'classic';
+  try { localStorage.setItem(LAYOUT_KEY, next); } catch (_) { /* private browsing: not remembered */ }
+  applyLayout(next);
+  feedback(2000);
+}, () => {});
+
 // ------------------------------------------------------------- scroll pad
 const pad = $('scrollpad');
 const dot = $('scrolldot');
