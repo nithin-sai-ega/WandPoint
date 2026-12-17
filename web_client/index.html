@@ -27,21 +27,21 @@
       <div id="debug" class="subline mono">&beta; -- &gamma; -- | tilt --</div>
     </header>
 
-    <section id="scrollpad" class="zone" aria-label="Scroll pad">
-      <span class="zlabel">SCROLL</span>
-      <span class="hint">drag &middot; flick for momentum</span>
-      <div id="scrolldot"></div>
-    </section>
+    <!-- Thumb-reach layout (right hand): the less used buttons sit up top, LEFT and the scroll
+         strip fill the lower part of the screen where the thumb rests while pointing. -->
+    <section id="drag" class="zone" aria-label="Drag lock"><span class="zlabel">DRAG LOCK</span><span class="hint" id="draghint">off</span></section>
+    <section id="right" class="zone" aria-label="Right click"><span class="zlabel">RIGHT</span></section>
 
     <section id="left" class="zone primary" aria-label="Left click">
       <span class="zlabel">LEFT</span>
-      <span class="hint">tap to click &middot; hold to drag</span>
+      <span class="hint">tap &middot; double-tap<br>hold to drag</span>
     </section>
 
-    <div id="row">
-      <section id="right" class="zone" aria-label="Right click"><span class="zlabel">RIGHT</span></section>
-      <section id="drag" class="zone" aria-label="Drag lock"><span class="zlabel">DRAG LOCK</span><span class="hint" id="draghint">off</span></section>
-    </div>
+    <section id="scrollpad" class="zone" aria-label="Scroll pad">
+      <span class="zlabel">SCROLL</span>
+      <span class="hint">drag &middot; flick</span>
+      <div id="scrolldot"></div>
+    </section>
 
     <div id="pausebanner" class="hidden">PAUSED &mdash; <span id="pausewhy">LANDSCAPE MODE</span></div>
     <div id="calibbanner" class="hidden">CALIBRATING &mdash; aim at the target, tap LEFT</div>

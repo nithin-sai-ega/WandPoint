@@ -18,7 +18,7 @@ from wandpoint import STATE_DIR
 
 log = logging.getLogger(__name__)
 
-SETTINGS_VERSION = 3
+SETTINGS_VERSION = 4
 
 
 class PointerMode(str, Enum):
@@ -64,7 +64,7 @@ class PointerConfig:
     # "relative": pure air mouse (cursor moves by how much you turn; dead zone + acceleration).
     # "absolute": laser pointer (cursor sits exactly where the phone points; shows hand sway).
     style: str = "point"
-    point_pull_deg: float = 2.5  # point style: degrees of quick turning that close ~63% of the gap
+    point_pull_deg: float = 1.2  # point style: degrees of quick turning that close ~63% of the gap
     sensitivity: float = 1.0  # relative style: multiplies the turn-to-cursor gain
     still_threshold_dps: float = 2.0  # relative style: hand speed below which the cursor holds still
     auto_still_threshold: bool = True  # let personal training tune still_threshold_dps from your clicks
@@ -154,6 +154,11 @@ def migrate_settings(data: dict[str, Any]) -> dict[str, Any]:
         pointer = data.get("pointer", {})
         if pointer.get("style") == "relative":  # the v2 default, not a user choice
             pointer["style"] = "point"
+    if version < 4:
+        pointer = data.get("pointer", {})
+        if pointer.get("point_pull_deg") == 2.5:  # the v3 default: quick moves landed short of the phone
+            pointer["point_pull_deg"] = 1.2
+    if version < SETTINGS_VERSION:
         log.info("migrated settings from version %d to %d", version, SETTINGS_VERSION)
     data["settings_version"] = SETTINGS_VERSION
     return data

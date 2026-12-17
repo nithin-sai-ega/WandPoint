@@ -25,10 +25,22 @@ body { position: fixed; inset: 0; }
 #deck {
   position: absolute; inset: 0;
   display: grid;
-  grid-template-rows: auto 1fr 1.3fr 0.62fr;
+  grid-template-columns: 1.15fr 1fr;
+  grid-template-rows: auto 0.55fr 2fr;
+  grid-template-areas:
+    "status status"
+    "drag   right"
+    "left   scroll";
   gap: 10px;
   padding: calc(env(safe-area-inset-top) + 8px) 12px calc(env(safe-area-inset-bottom) + 10px);
 }
+
+#statusbar { grid-area: status; }
+#drag { grid-area: drag; }
+#right { grid-area: right; }
+#left { grid-area: left; }
+#scrollpad { grid-area: scroll; }
+.zone .hint { text-align: center; }
 
 #statusbar {
   display: grid; grid-template-columns: 1fr auto; row-gap: 4px; align-items: center;
@@ -61,7 +73,6 @@ body { position: fixed; inset: 0; }
 .zlabel { font-weight: 700; letter-spacing: .14em; font-size: 14px; color: var(--text); }
 .hint { font-size: 11px; color: var(--muted); }
 
-#row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 #drag.locked { background: #3a2a07; border-color: var(--warn); }
 #drag.locked .zlabel, #drag.locked .hint { color: var(--warn); }
 

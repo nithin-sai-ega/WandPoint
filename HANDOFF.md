@@ -1,7 +1,7 @@
 # WandPoint — handoff
 
-Living status document. Last updated: 2026-12-17 (Milestones 1–6 complete; first real-phone test
-fixed in Milestone 7).
+Living status document. Last updated: 2026-12-17 (Milestones 1–7 complete; feedback from the
+third real-phone test addressed in Milestone 8).
 
 ## Status by milestone
 
@@ -14,8 +14,9 @@ fixed in Milestone 7).
 | 5 | 9-point calibration wizard (Tk overlay), ridge/LOO fit, fusion fine-tune, recorder | done | `test_calibration` (live flow through the engine) |
 | 6 | Full HUD (traces, latency, NN, clutch, settings, ablation), end-to-end integration | done | `test_integration` (phone sim over WSS + synthetic camera + NN), HUD checked in a browser |
 | 7 | Fixes from the first real iPhone test: relative pointing, webcam trust gate, steadier calibration, wider camera view, everyday recording + personal fine-tuning | done | `test_motion`, `test_personal`, updated `test_calibration`; HUD checked in a browser; real Brio at 640x360 / 30 fps |
+| 8 | Third real-phone test: double-tap = double-click, thumb-reach deck layout, quick moves land with the phone | done | `test_motion` (double-click, landing), replay of the 15:14 recording, deck checked at 440x956 in a browser |
 
-Test suite: **94 passed**, 2 deselected (`hardware` marker: real SendInput, real webcam; both pass).
+Test suite: **99 passed**, 2 deselected (`hardware` marker: real SendInput, real webcam; both pass).
 
 ## What the first real test showed (and what changed)
 
@@ -80,6 +81,37 @@ Taken from the 11:21 run log and `.wandpoint/calibration.json`:
   - It is now graded in degrees of aim (≤ 3.5° good, ≤ 6° OK).
   - The webcam is mentioned only when it is actually helping, in laser-pointer style.
 - Settings v3 migrates the old `relative` default to `point`.
+
+## Third real-phone test (15:14 run): stable, three refinements
+
+Point style was stable when held still. Feedback: the scroll pad was out of thumb reach on the
+6.9" phone, double-click was unreliable, and quick moves felt slightly short or laggy.
+
+- **Double-click.** Windows pairs two clicks only within about 4 px (`SM_CXDOUBLECLK`), and each tap
+  nudges the cursor further than that on a 4K screen.
+  - A second left tap within the Windows double-click time and within 2% of the screen width of
+    the first is now moved exactly onto the first. The cursor is held there while the finger is down.
+  - The hold is released after 0.25 s, so a double-click-drag still works.
+  - There's no new button: double-tap LEFT.
+- **Deck layout.** From top to bottom:
+  - the status bar with recenter;
+  - DRAG LOCK and RIGHT side by side;
+  - LEFT and a tall SCROLL strip on the right side, filling the lower part of the screen where a
+    right thumb rests.
+- **Quick moves landed short.** Replaying the 15:14 recording:
+  - The point-style gain only reached 1:1 at 90°/s, and the catch-up pull was 2.5°.
+  - Moves at 15–40°/s were scaled down, and the pull faded out before closing the gap.
+  - Fix: 1:1 by 30°/s (`POINT_FULL_GAIN_DPS`) and a 1.2° pull. Settings v4 migrates the old 2.5
+    default.
+
+  | Replay | Old | New |
+  |---|---|---|
+  | Gap 100 ms after a fast move | 79 px | 38 px |
+  | Cursor/phone lag | 17 ms | 0 ms |
+  | Cursor-to-phone gap, median | 130 px | 84 px |
+  | Motion while holding still | 10.7 px/s | 10.6 px/s |
+
+  The slow-move precision test (a 4° glide moves well under 1:1) still passes.
 
 ## Key numbers (this laptop: Core Ultra 7 155H, CPU only)
 
@@ -184,11 +216,9 @@ about 10 ms, mostly the 60 Hz sensor half-interval.
 
 ## Not done yet / next steps
 
-1. Third real-phone test in the point style. Check:
-   - hold-still steadiness
-   - sensitivity
-   - the precision and fast gains
-   - occasional lag (watch the HUD hand-speed meter)
+1. Fourth real-phone test: double-tap LEFT in Explorer, reach of the new deck layout, and whether
+   quick moves now land with the phone. If quick moves feel too jumpy, raise **catch-up** in the
+   HUD (1.2 → 2.5 restores the old feel). A left-handed mirror of the deck isn't built yet.
 2. After 10+ minutes of normal use, check the HUD's **Your model** panel. The first personal
    fine-tune should run on its own; `wandpoint finetune` forces it.
 3. The `FusionPointerNet` is still trained only on synthetic data and is only used in absolute style
@@ -196,8 +226,4 @@ about 10 ms, mostly the 60 Hz sensor half-interval.
    absolute targets.
 4. A stronger hand detector would make the webcam useful at desk height, for example the MediaPipe
    model in `models/`. So would a camera tilted down.
-5. Git:
-   - Milestones 1–6 are being committed locally, from the frozen snapshot `refs/snapshots/milestones`.
-     Delete that ref after the last commit.
-   - This milestone's changes are still uncommitted.
-   - Nothing is pushed; push only with the owner's go-ahead.
+5. Git: Milestones 1–7 are on `origin/main`. Commit and push only with the owner's go-ahead.

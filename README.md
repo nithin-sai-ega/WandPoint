@@ -1,8 +1,8 @@
 # WandPoint
 
 Turn an iPhone into a spatial air mouse for a Windows PC. Hold the phone upright like a wand, turn it
-toward where you want to go, and the cursor follows. The bottom of the screen is a touch deck: left and
-right click, drag lock, a scroll pad with momentum, and recenter.
+toward where you want to go, and the cursor follows. The screen is a touch deck laid out for the
+thumb: LEFT and a tall scroll strip fill the lower part, with RIGHT, drag lock and recenter above them.
 
 - **No app install.** The phone runs a web page in Safari and streams motion sensors over a local,
   TLS-secured WebSocket (60 Hz binary frames).
@@ -92,6 +92,7 @@ Windows Firewall may ask about Python the first time. Allow it on **private** ne
 |---|---|
 | Point the top edge at the screen | Moves the cursor |
 | Tap **LEFT** / **RIGHT** | Click. Hold LEFT to drag |
+| Double-tap **LEFT** | Double-click. The second tap is snapped onto the first so Windows always pairs them |
 | **DRAG LOCK** | Holds left button down until tapped again |
 | Drag on **SCROLL** | Scroll, natural direction. Flick for momentum. The cursor freezes while scrolling |
 | Rotate toward landscape (≥ 55° for 150 ms) | Pause. Rotate back (≤ 35°) to resume from the same spot |

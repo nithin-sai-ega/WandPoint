@@ -26,7 +26,7 @@ import numpy as np
 from wandpoint.clutch import Clutch, ClutchInput, ClutchState, ClutchTransition
 from wandpoint.config import AppConfig, PointerMode, save_config
 from wandpoint.desktop.monitors import Monitor, Rect, select_target, target_monitor
-from wandpoint.desktop.win32_input import MouseButton, MouseController
+from wandpoint.desktop.win32_input import MouseButton, MouseController, double_click_time_s
 from wandpoint.filters import Ema, OneEuro2D, RateMeter
 from wandpoint.geometry import (
     GYRO_CONVENTIONS, GyroAxisCheck, canonical_rot, gyro_prior_from_user_agent, ray_from_orientation, ray_rates,
@@ -55,6 +55,13 @@ VISION_TRUST_LOO_UV = 0.15  # absolute style uses the webcam only if calibration
 VISION_TRUST_POINTS = 6
 AUTO_CHUNK_FRAMES = 60 * 300  # flush the everyday recording every ~5 minutes of phone time
 AUTO_MIN_FRAMES = 600  # don't keep chunks shorter than ~10 s
+# Double-click: Windows only pairs two clicks that land within a few pixels (SM_CXDOUBLECLK, 4 px),
+# but tapping the phone nudges the cursor further than that on a 4K screen. A second left tap that
+# comes quickly and lands near the first is snapped back onto it, and the cursor is held there
+# while the finger is down (released early if the press turns into a double-click-drag).
+DOUBLE_CLICK_RADIUS_FRAC = 0.02  # of the screen width: ~77 px on a 4K monitor
+DOUBLE_CLICK_HOLD_S = 0.25
+POINT_FULL_GAIN_DPS = 30.0  # point style: turn speed at which the cursor fully keeps pace with the phone
 
 
 class VisionProvider(Protocol):
@@ -172,6 +179,11 @@ class Engine:
         self.sensor_interval_ms = Ema(0.05)
         self.packets = 0
         self.clicks = 0
+        self.double_clicks = 0
+        self.double_click_s = double_click_time_s()
+        self._last_left_click: tuple[float, int, int] | None = None  # (time, x, y) of the last left press
+        self._click_pin: tuple[int, int] | None = None  # cursor held here during a double-click press
+        self._click_pin_until = 0.0
 
         # calibration / recording
         self.history: deque[tuple[float, float, float, tuple[float, float, float, float] | None,
@@ -215,7 +227,8 @@ class Engine:
         if p.style == "point":
             return MotionSettings(
                 span_x_deg=sx, span_y_deg=sy, still_threshold_dps=p.still_threshold_dps,
-                precision_gain=min(p.precision_gain, 1.0), fast_gain=1.0, pull_deg=max(p.point_pull_deg, 0.1),
+                precision_gain=min(p.precision_gain, 1.0), fast_gain=1.0, fast_speed_dps=POINT_FULL_GAIN_DPS,
+                pull_deg=max(p.point_pull_deg, 0.1),
             )
         k = max(p.sensitivity, 0.05)
         return MotionSettings(
@@ -319,6 +332,8 @@ class Engine:
             self.mouse.release_all()
             self.drag_locked = False
             self.scroll_hold = False
+            self._click_pin = None
+            self._last_left_click = None
             if self.calibration is not None:
                 self.cancel_calibration("phone disconnected")
 
@@ -437,6 +452,8 @@ class Engine:
         if self.calibration is not None:
             self.history.append((now, self.ori_ray[0], self.ori_ray[1], *self._anchor_tuples(vision)))
 
+        if self._click_pin is not None and now >= self._click_pin_until:
+            self._release_click_pin()  # held long enough: it's a double-click-drag, let it move
         if self._may_move():
             self._emit(self.traces[self.cfg.pointer.mode].out)
 
@@ -608,7 +625,16 @@ class Engine:
             and self.clutch.state is ClutchState.AIMING
             and not (self.scroll_hold and self.cfg.clutch.scroll_freezes_cursor)
             and self.calibration is None
+            and self._click_pin is None
         )
+
+    def _release_click_pin(self) -> None:
+        """Let the cursor move again after a double-click, continuing from where it was held."""
+        if self._click_pin is None:
+            return
+        self._click_pin = None
+        if self.connected and self.clutch.state is ClutchState.AIMING:
+            self._anchor_all(self._current_cursor_uv(), self._vision_latest(self.clock()))
 
     def _emit(self, uv: tuple[float, float]) -> None:
         r = self.rect
@@ -645,11 +671,30 @@ class Engine:
         btn = MouseButton.LEFT if b.button is Button.LEFT else MouseButton.RIGHT
         if b.action is ButtonAction.DOWN:
             if self._clicks_allowed():
+                if btn is MouseButton.LEFT:
+                    self._snap_double_click(now)
                 self.mouse.press(btn)
                 self.clicks += 1
         elif b.action is ButtonAction.UP:
             if not (btn is MouseButton.LEFT and self.drag_locked):
                 self.mouse.release(btn)
+            if btn is MouseButton.LEFT:
+                self._release_click_pin()
+
+    def _snap_double_click(self, now: float) -> None:
+        """Second quick left tap near the first: put it exactly on the first so Windows pairs them."""
+        x, y = self.mouse.cursor_pos()
+        last = self._last_left_click
+        self._last_left_click = (now, x, y)
+        if last is None or now - last[0] > self.double_click_s:
+            return
+        if math.hypot(x - last[1], y - last[2]) > DOUBLE_CLICK_RADIUS_FRAC * self.rect.width:
+            return  # a deliberate click somewhere else
+        self.mouse.move_to(last[1], last[2])
+        self._click_pin = (last[1], last[2])
+        self._click_pin_until = now + DOUBLE_CLICK_HOLD_S
+        self._last_left_click = None  # a third tap starts a fresh pair (Windows sees triple-clicks itself)
+        self.double_clicks += 1
 
     def _on_scroll(self, s: ScrollPacket) -> None:
         now = s.recv_s or self.clock()

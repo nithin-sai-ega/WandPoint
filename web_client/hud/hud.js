@@ -190,7 +190,7 @@ const SETTINGS = [
   ['clutch', 'debounce_ms', 'pause debounce (ms)', 0, 400, 10],
   ['clutch', 'flat_enabled', 'pause when phone lies flat & still', 'bool'],
   ['clutch', 'scroll_freezes_cursor', 'freeze cursor while scrolling', 'bool'],
-  ['pointer', 'point_pull_deg', 'catch-up after quick moves, deg (point; lower = snappier)', 0.5, 10, 0.5],
+  ['pointer', 'point_pull_deg', 'catch-up after quick moves, deg (point; lower = snappier)', 0.4, 6, 0.1],
   ['pointer', 'sensitivity', 'sensitivity (air mouse)', 0.3, 3, 0.05],
   ['pointer', 'still_threshold_dps', 'still threshold °/s (auto-tuned)', 0.5, 5, 0.1],
   ['pointer', 'precision_gain', 'slow-move precision gain (point + air mouse)', 0.1, 1, 0.05],

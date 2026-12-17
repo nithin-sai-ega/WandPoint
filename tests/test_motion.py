@@ -12,6 +12,7 @@ import pytest
 
 from wandpoint import engine as engine_mod
 from wandpoint.config import AppConfig, PointerMode
+from wandpoint.desktop.win32_input import MouseButton
 from wandpoint.geometry import GyroAxisCheck
 from wandpoint.ml.calibrate import CalibrationProfile
 from wandpoint.motion import MotionSettings, RelativePointer
@@ -267,4 +268,77 @@ def test_settings_migration_moves_old_default_to_point_style():
     assert migrate_settings(v2)["pointer"]["style"] == "point"
     chosen = {"settings_version": 2, "pointer": {"style": "absolute"}}
     assert migrate_settings(chosen)["pointer"]["style"] == "absolute"
-    assert migrate_settings({"settings_version": 2})["settings_version"] == SETTINGS_VERSION == 3
+    assert migrate_settings({"settings_version": 2})["settings_version"] == SETTINGS_VERSION == 4
+    v3 = {"settings_version": 3, "pointer": {"point_pull_deg": 2.5}}
+    assert migrate_settings(v3)["pointer"]["point_pull_deg"] == 1.2
+    tuned = {"settings_version": 3, "pointer": {"point_pull_deg": 4.0}}
+    assert migrate_settings(tuned)["pointer"]["point_pull_deg"] == 4.0
+
+
+def test_point_style_quick_move_lands_where_the_phone_points():
+    """A brisk (not flick-fast) 15 deg move: the cursor must arrive with the phone, not stop short
+    (the v3 tuning landed ~105 px short here)."""
+    rig = make_rig()
+    rig.hold(WandPose(0, 15), 0.3)
+    u0 = rig.backend.cursor_pos()[0] / W
+    _glide(rig, WandPose(0, 15), WandPose(-15, 15), 1.0)  # ~15 deg/s average
+    assert rig.backend.cursor_pos()[0] == pytest.approx((u0 + 15 / 40) * W, abs=60)
+
+
+def _left(rig, action):
+    rig.send(rig.sim.button(Button.LEFT, action))
+
+
+def _left_presses(rig):
+    return [e for e in rig.backend.of_kind("button") if e.args == ("left", True)]
+
+
+def _double_tap_rig():
+    rig = make_rig()
+    rig.engine.double_click_s = 0.5  # the Windows default, independent of this machine's setting
+    rig.hold(WandPose(0, 15), 0.5)
+    first = rig.backend.cursor_pos()
+    _left(rig, ButtonAction.DOWN)
+    rig.hold(WandPose(0, 15), 0.08)
+    _left(rig, ButtonAction.UP)
+    rig.hold(WandPose(0, 15), 0.1)
+    return rig, first
+
+
+def test_double_tap_on_left_is_a_windows_double_click():
+    """Windows pairs clicks only within ~4 px; the tap itself nudges the cursor further than that."""
+    rig, first = _double_tap_rig()
+    rig.backend.move_to(first[0] + 30, first[1] - 12)  # where the first tap's recoil left it
+    _left(rig, ButtonAction.DOWN)
+    assert len(_left_presses(rig)) == 2
+    assert rig.backend.cursor_pos() == first  # second press lands exactly on the first
+    for i in range(1, 6):  # the second tap's recoil can't drag it away while the finger is down
+        rig.imu(WandPose(-0.6 * i, 15))
+    assert rig.backend.cursor_pos() == first
+    _left(rig, ButtonAction.UP)
+    assert rig.engine.double_clicks == 1
+    _glide(rig, WandPose(-3, 15), WandPose(-10, 15), 0.3)
+    assert rig.backend.cursor_pos()[0] > first[0] + 200  # free again, no jump back
+
+
+def test_double_click_drag_is_released_after_a_moment():
+    rig, first = _double_tap_rig()
+    _left(rig, ButtonAction.DOWN)
+    rig.hold(WandPose(0, 15), 0.3)  # held past the double-click hold: a double-click-drag
+    _glide(rig, WandPose(0, 15), WandPose(-8, 15), 0.3)
+    assert rig.backend.cursor_pos()[0] > first[0] + 200
+    assert rig.backend.buttons[MouseButton.LEFT]  # still held: the drag is live
+
+
+@pytest.mark.parametrize("case", ["far", "slow"])
+def test_separate_clicks_are_not_merged(case):
+    rig, first = _double_tap_rig()
+    if case == "far":
+        rig.backend.move_to(first[0] + 300, first[1])  # a deliberate click on something else
+    else:
+        rig.hold(WandPose(0, 15), 0.6)  # slower than the double-click time
+        rig.backend.move_to(first[0] + 30, first[1])
+    moved = rig.backend.cursor_pos()
+    _left(rig, ButtonAction.DOWN)
+    assert rig.backend.cursor_pos() == moved
+    assert rig.engine.double_clicks == 0

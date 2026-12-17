@@ -89,6 +89,18 @@ _BUTTON_FLAGS = {
 WANDPOINT_EXTRA_INFO = 0x57504E54  # "WPNT"
 
 
+def double_click_time_s() -> float:
+    """The user's Windows double-click speed (Control Panel > Mouse), 0.5 s elsewhere."""
+    if IS_WINDOWS:
+        try:
+            ms = int(ctypes.windll.user32.GetDoubleClickTime())
+            if 100 <= ms <= 5000:
+                return ms / 1000.0
+        except (AttributeError, OSError):
+            pass
+    return 0.5
+
+
 def normalize_absolute(x: float, y: float, vs: Rect) -> tuple[int, int]:
     nx = round((x - vs.left) * 65535 / max(vs.width - 1, 1))
     ny = round((y - vs.top) * 65535 / max(vs.height - 1, 1))
