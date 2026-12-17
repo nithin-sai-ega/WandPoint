@@ -229,6 +229,9 @@ class WandServer:
             return
         if msg.get("type") == "hello":
             log.info("phone hello: %s", {k: v for k, v in msg.items() if k != "type"})
+            hook = getattr(self.engine, "on_phone_hello", None)
+            if hook is not None:
+                hook(msg)
 
     async def _status_loop(self) -> None:
         period = 1.0 / max(self.status_hz, 0.5)

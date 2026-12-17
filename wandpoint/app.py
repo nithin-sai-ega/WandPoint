@@ -13,7 +13,9 @@ from wandpoint.desktop.win32_input import MouseBackend, MouseController, Recordi
 from wandpoint.engine import Engine
 from wandpoint.ml.calibrate import CalibrationProfile
 from wandpoint.ml.inference import FusionRuntime, IntentRuntime
+from wandpoint.ml.personal import PersonalTrainer, personal_tcn_path
 from wandpoint.ml.train import FUSION_FILE, TCN_FILE
+from wandpoint.recorder import AUTO_DIR
 from wandpoint.server.app import WandServer
 from wandpoint.server.qr import terminal_qr
 
@@ -28,9 +30,15 @@ def checkpoint_dir(cfg: AppConfig) -> Path:
 def load_models(cfg: AppConfig) -> tuple[IntentRuntime | None, FusionRuntime | None]:
     d = checkpoint_dir(cfg)
     intent = fusion = None
-    if (d / TCN_FILE).exists():
+    personal = personal_tcn_path()
+    if personal.exists():
+        try:
+            intent = IntentRuntime(personal, cfg.ml.runtime, cfg.ml.torch_threads)
+        except (OSError, RuntimeError, KeyError) as exc:
+            log.warning("personal intent model unreadable (%s); using the baseline", exc)
+    if intent is None and (d / TCN_FILE).exists():
         intent = IntentRuntime(d / TCN_FILE, cfg.ml.runtime, cfg.ml.torch_threads)
-    else:
+    elif intent is None:
         log.warning("no %s in %s - run `wandpoint train`; using heuristic recoil gate", TCN_FILE, d)
     if (d / FUSION_FILE).exists():
         fusion = FusionRuntime(d / FUSION_FILE, cfg.ml.runtime, cfg.ml.torch_threads)
@@ -71,8 +79,27 @@ async def run_app(cfg: AppConfig, *, dry_run: bool = False, vision: bool = True,
 
     loop = asyncio.get_running_loop()
     engine = Engine(cfg, mouse, monitors, intent=intent, fusion=fusion, profile=profile,
-                    overlay_factory=TkCalibrationOverlay)
+                    overlay_factory=TkCalibrationOverlay,
+                    # A dry run is for testing: never let it feed the personal model.
+                    auto_record_dir=AUTO_DIR if cfg.ml.auto_record and not dry_run else None,
+                    auto_record_cap_mb=cfg.ml.auto_record_cap_mb)
     engine.set_dispatcher(loop.call_soon_threadsafe)
+
+    baseline_tcn = checkpoint_dir(cfg) / TCN_FILE
+    if baseline_tcn.exists():
+        def swap_model(path: Path) -> None:
+            # Load in the trainer's thread; only the pointer swap happens on the engine thread.
+            runtime = IntentRuntime(path, cfg.ml.runtime, cfg.ml.torch_threads)
+            loop.call_soon_threadsafe(engine.replace_intent, runtime)
+
+        trainer = PersonalTrainer(
+            baseline_tcn, on_model=swap_model,
+            on_still_threshold=lambda v: loop.call_soon_threadsafe(engine.apply_auto_still_threshold, v),
+            auto=cfg.ml.auto_finetune and not dry_run, min_new_minutes=cfg.ml.finetune_min_new_minutes,
+        )
+        engine.personal = trainer
+        engine.on_auto_chunk = trainer.notify_new_data
+        loop.run_in_executor(None, trainer.notify_new_data)  # catch up on data from earlier sessions
 
     camera = None
     if vision and cfg.vision.enabled:

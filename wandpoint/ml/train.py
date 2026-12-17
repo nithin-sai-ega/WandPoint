@@ -202,17 +202,23 @@ def train_fusion(
 
 
 # --------------------------------------------------------------- export
+def export_tcn_onnx(checkpoint: Path, dest: Path | None = None) -> Path:
+    """Export one TCN checkpoint to ONNX next to it (or to ``dest``)."""
+    from wandpoint.ml.inference import load_tcn
+
+    tcn = load_tcn(checkpoint)
+    x = torch.zeros(1, tcn.cfg.window, tcn.cfg.n_features)
+    p = dest or checkpoint.with_suffix(".onnx")
+    torch.onnx.export(tcn, (x,), str(p), input_names=["x"], output_names=["omega", "gate_logit", "state_logits"],
+                      dynamo=True, external_data=False, verbose=False)
+    return p
+
+
 def export_onnx(out_dir: Path) -> list[Path]:
     """Export both checkpoints to ONNX (requires the optional onnx/onnxscript packages)."""
     from wandpoint.ml.inference import load_fusion, load_tcn
 
-    paths: list[Path] = []
-    tcn = load_tcn(out_dir / TCN_FILE)
-    x = torch.zeros(1, tcn.cfg.window, tcn.cfg.n_features)
-    p = out_dir / "imu_intent_tcn.onnx"
-    torch.onnx.export(tcn, (x,), str(p), input_names=["x"], output_names=["omega", "gate_logit", "state_logits"],
-                      dynamo=True, external_data=False)
-    paths.append(p)
+    paths = [export_tcn_onnx(out_dir / TCN_FILE)]
     fus = load_fusion(out_dir / FUSION_FILE)
     xf = torch.zeros(1, fus.cfg.n_features)
     p = out_dir / "fusion_pointer.onnx"

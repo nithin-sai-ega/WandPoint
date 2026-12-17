@@ -1,13 +1,18 @@
 # WandPoint
 
-Turn an iPhone into a spatial air mouse for a Windows PC. Hold the phone upright like a wand, point it
-at the monitor, and the cursor follows. The bottom of the screen is a touch deck: left and right click,
-drag lock, a scroll pad with momentum, and recenter.
+Turn an iPhone into a spatial air mouse for a Windows PC. Hold the phone upright like a wand, turn it
+toward where you want to go, and the cursor follows. The bottom of the screen is a touch deck: left and
+right click, drag lock, a scroll pad with momentum, and recenter.
 
 - **No app install.** The phone runs a web page in Safari and streams motion sensors over a local,
   TLS-secured WebSocket (60 Hz binary frames).
-- **Visual-inertial fusion.** A webcam on top of the monitor tracks your hand and face and gives a
-  coarse spatial anchor. Small PyTorch models remove click recoil and gyro drift.
+- **Steady by design.** Relative air-mouse pointing with a tremor filter, a stillness dead zone and
+  pointer acceleration. A hand holding still gives a still cursor, and nothing drifts over time.
+- **Learns your hand.** Small PyTorch models remove click recoil and sensor noise. They fine-tune
+  themselves in the background on your everyday use, with no training session needed.
+- **Optional webcam anchor.** A webcam on top of the monitor tracks your hand and face. It helps the
+  absolute (laser-pointer) style when calibration shows it can see your hand well, and it is
+  ignored when it can't.
 - **Ergonomic clutch.** Rotating the phone toward landscape pauses the cursor, with hysteresis and
   debounce. Laying it flat on the desk also pauses it. Scrolling freezes the cursor, and when you
   resume the cursor continues from where it stopped instead of jumping.
@@ -69,10 +74,15 @@ The console prints a QR code and the HUD opens in your browser.
    connect** and allow motion access.
 3. **Turn on Portrait Orientation Lock** in Control Center so Safari doesn't rotate the page when you
    tilt the phone.
-4. **Calibrate.** In the HUD click **Calibrate (9 points)**. Point the top edge of the phone at each
-   pulsing target and tap the deck. Press Esc to cancel. The fit takes a couple of seconds and is
-   saved to `.wandpoint/calibration.json`. Without calibration the pointer still works, but in
-   relative mode with default spans.
+4. **Calibrate (once).** In the HUD click **Calibrate (9 points)**. Point the top edge of the phone at
+   each pulsing target the way you normally hold it, **hold still**, and tap LEFT. A tap made while
+   your hand is still moving is rejected, and the HUD asks you to hold steady. Press Esc to cancel.
+   Calibration is saved to `.wandpoint/calibration.json`.
+   - The result is graded in degrees of aim. Eyeballing a phone edge is good to about 2–4°.
+   - You don't need to redo it after reconnecting. iPhone Safari restarts its compass heading on
+     every page load, so WandPoint re-aligns the heading when the phone connects and keeps the
+     calibrated pitch, which is measured against gravity.
+   - The webcam is optional. It doesn't need to see the phone or your hand.
 
 Windows Firewall may ask about Python the first time. Allow it on **private** networks.
 
@@ -91,15 +101,65 @@ Windows Firewall may ask about Python the first time. Allow it on **private** ne
 
 All thresholds can be changed in the HUD's settings panel and are saved to `.wandpoint/settings.json`.
 
+### Pointing styles
+
+- **Point (default).** The cursor goes where the phone points, but without the laser-pointer shake.
+  - Holding still locks the cursor, and slow, careful moves are scaled down for fine control.
+  - Every quick, decisive move pulls the cursor back to where the phone points, so the two never
+    drift apart.
+  - The pull strength is the HUD's **catch-up** setting.
+  - If the cursor sits off to one side of where you point (the iOS heading drifts a little over
+    time), point at the screen centre and tap ⌖.
+- **Air mouse.** The cursor moves by how far and how fast you turn the phone, like a TV remote. It
+  isn't tied to where you point.
+  - **Tremor filter.** Hand tremor (8–12 Hz) is filtered out.
+  - **Stillness dead zone.** Below a stillness threshold the cursor does not move at all. The HUD
+    shows your hand speed against that threshold live.
+  - **Acceleration.** Slow turns get a precision gain for small targets, and quick flicks get a boost
+    to cross the 4K screen.
+  - **Edge slip.** Pushing past a screen edge re-centres the mapping, so drift can never build up.
+  - **Recenter.** The ⌖ button puts the cursor back in the middle.
+- **Laser pointer.** The cursor sits exactly where the phone points. This needs calibration.
+  - Every bit of hand sway shows on screen: about 80 px per degree on a 32" 4K monitor at arm's length.
+  - iOS slowly loses its absolute heading, so it can drift over minutes. The webcam corrects that
+    only if calibration showed it tracks your hand reliably.
+
+### It learns from your everyday use
+
+While you use WandPoint, it records compact sensor numbers to `.wandpoint/recordings/auto`, capped
+at 300 MB with the oldest deleted first.
+- **What is recorded:** the model's input features, button and scroll events, the cursor output and
+  the tracked webcam anchor coordinates.
+- **What is never recorded:** camera images.
+
+After every 10 new minutes of use, a low-priority background job fine-tunes the intent model on those
+recordings. The labels come from your own use:
+- **Intended motion:** a zero-phase smoother over the whole recording.
+- **Click recoil:** the moment of every click.
+- **Landscape pauses:** what the clutch decided, in hindsight.
+
+The new model replaces the current one only if it's measurably better on recent data that was held
+out of training, and only if it passes synthetic safety checks. The HUD's **Your model** panel shows
+the before and after numbers.
+- **Revert:** **Revert to baseline**, or `python -m wandpoint models --revert`, goes back to the
+  shipped model.
+- **History:** every model is kept in `.wandpoint/models/history`.
+- **Stillness threshold:** the same data measures how much your hand moves while you hover before a
+  click. That sets the threshold unless you have moved the slider yourself.
+- **Not recorded:** dry runs and the simulated phone are never recorded.
+- **Older recordings:** recordings made before the iPhone gyro axis fix are skipped, because their
+  features are scrambled.
 ### Ablation demo
 
 The HUD draws all three estimators at the same time. The selected one drives the cursor.
 
-- **FUSED_NN.** Gyro rates are cleaned by `IMUIntentTCN`: click recoil is damped by the learned
-  gate, and a complementary pull toward the iOS attitude estimate removes drift. After calibration,
-  `FusionPointerNet` adds a hand-position parallax term and a confidence-weighted drift observer
-  anchored to the webcam.
-- **IMU_ONLY.** Raw integrated gyro. You'll see it jump on every click and slowly drift.
+- **FUSED_NN.** Gyro rates are cleaned by `IMUIntentTCN`, and click recoil is damped by its learned
+  gate.
+  - In absolute style, a complementary pull toward the iOS attitude estimate also limits drift.
+  - In absolute style, once calibration shows the webcam can be trusted, `FusionPointerNet` adds a
+    hand-position parallax term and a bounded, confidence-weighted drift observer.
+- **IMU_ONLY.** Raw gyro, with no recoil gate. In absolute style you'll see it jump on every click and
+  slowly drift.
 - **WEBCAM_ONLY.** Hand position from the webcam alone: absolute but coarse, and limited to 30 fps.
 
 ## Commands
@@ -109,6 +169,8 @@ The HUD draws all three estimators at the same time. The selected one drives the
 | `python -m wandpoint run [--dry-run] [--no-vision] [--mode IMU_ONLY]` | Main app. `--dry-run` never moves the real cursor |
 | `python -m wandpoint certs` | Create or refresh certificates and print the QR code |
 | `python -m wandpoint train [--quick] [--no-onnx]` | Train baseline checkpoints on synthetic data |
+| `python -m wandpoint finetune` | Fine-tune the intent model on your recorded use now (normally automatic) |
+| `python -m wandpoint models [--revert]` | Show which intent model is in use, or go back to the baseline |
 | `python -m wandpoint bench` | Inference and per-packet engine latency benchmarks |
 | `python -m wandpoint monitors` / `cameras` | Show the detected hardware and what was selected |
 | `python -m wandpoint camera-preview` | Webcam tracking window |
@@ -124,8 +186,12 @@ The HUD draws all three estimators at the same time. The selected one drives the
 
 ## Notes and quirks
 
-- **Webcam exposure.** DirectShow capture runs at 640x480 in YUY2 because the Brio 101 doesn't offer
-  MJPG through DirectShow. Auto exposure in a dim room drops the camera to 4–15 fps, so WandPoint sets
+- **Webcam view.** DirectShow capture runs at 640x360 in YUY2 because the Brio 101 doesn't offer MJPG
+  through DirectShow.
+  - Larger modes drop to 5 fps.
+  - 640x480 is a centre crop, about 25% narrower.
+  - Tilt the camera down so it sees where your hand actually rests.
+- **Webcam exposure.** Auto exposure in a dim room drops the camera to 4–15 fps, so WandPoint sets
   manual exposure (`vision.exposure = -5`, about 1/32 s) to get 30 fps. The camera **keeps** that
   setting after WandPoint exits. Set `vision.exposure` to `0` in `.wandpoint/settings.json` to switch back to auto exposure.
 - **Elevated windows.** Windows blocks input injection into apps running as administrator (UIPI)

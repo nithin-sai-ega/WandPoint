@@ -38,10 +38,17 @@
 
   <section class="col wide">
     <div class="card">
-      <h2>Live ablation</h2>
+      <h2>Pointing style</h2>
+      <div class="seg" id="styles">
+        <button data-style="point"><b>Point (default)</b><small>cursor follows where the phone points &middot; locks when you hold still &middot; slows for fine moves</small></button>
+        <button data-style="relative"><b>Air mouse</b><small>cursor moves by how far you turn, like a TV remote &middot; not tied to where you point</small></button>
+        <button data-style="absolute"><b>Laser pointer</b><small>cursor sits exactly where the phone points &middot; shows hand sway</small></button>
+      </div>
+      <div id="motion"></div>
+      <h2 class="gap">Live ablation</h2>
       <div class="seg" id="modes">
-        <button data-mode="FUSED_NN"><b>FUSED_NN</b><small>TCN + fusion + recoil gate</small></button>
-        <button data-mode="IMU_ONLY"><b>IMU_ONLY</b><small>raw gyro: drift &amp; recoil</small></button>
+        <button data-mode="FUSED_NN"><b>FUSED_NN</b><small>TCN-cleaned gyro + recoil gate (+ webcam in absolute)</small></button>
+        <button data-mode="IMU_ONLY"><b>IMU_ONLY</b><small>raw gyro: recoil &amp; noise</small></button>
         <button data-mode="WEBCAM_ONLY"><b>WEBCAM_ONLY</b><small>30 fps anchor: jitter</small></button>
       </div>
       <div class="actions">
@@ -65,6 +72,14 @@
       <div id="lat"></div>
       <canvas id="spark" width="360" height="70"></canvas>
       <div class="kv" id="ratekv"></div>
+    </div>
+    <div class="card">
+      <h2>Your model (learns from everyday use)</h2>
+      <div class="kv" id="personal"></div>
+      <div class="actions">
+        <button id="retrain">Retrain now</button>
+        <button id="revert">Revert to baseline</button>
+      </div>
     </div>
     <div class="card">
       <h2>Neural intent</h2>

@@ -82,7 +82,9 @@ def test_live_calibration_flow(tmp_path, monkeypatch):
     monkeypatch.setattr(cal, "PROFILE_PATH", tmp_path / "calibration.json")
     monkeypatch.setattr(CalibrationProfile, "save", lambda self, path=tmp_path / "calibration.json": path)
     dispatched = []
-    rig = make_rig(AppConfig())
+    cfg = AppConfig()
+    cfg.pointer.style = "absolute"  # this test checks that aiming lands on known targets
+    rig = make_rig(cfg)
     rig.engine.set_dispatcher(lambda fn, *a: dispatched.append((fn, a)))
     rig.hold(pose_for(0.5, 0.5), 0.3)
     assert rig.engine.start_calibration()["ok"]
@@ -106,3 +108,17 @@ def test_live_calibration_flow(tmp_path, monkeypatch):
     glide(rig, prev, pose_for(0.25, 0.75), settle=0.6)
     x, y = rig.backend.of_kind("move")[-1].args
     assert x == pytest.approx(0.25 * 3839, abs=40) and y == pytest.approx(0.75 * 2159, abs=40)
+
+
+def test_moving_hand_tap_is_rejected():
+    rig = make_rig(AppConfig())
+    rig.hold(pose_for(0.5, 0.5), 0.3)
+    assert rig.engine.start_calibration()["ok"]
+    for i in range(18):  # still sweeping toward the target while tapping
+        rig.imu(WandPose(YAW0 - i * 0.6, PITCH0))
+    rig.send(rig.sim.button(Button.LEFT, ButtonAction.DOWN))
+    sess = rig.engine.calibration
+    assert sess is not None and sess.index == 0 and "moving" in (sess.status()["hint"] or "")
+    rig.hold(WandPose(YAW0 - 10.8, PITCH0), 0.5)
+    rig.send(rig.sim.button(Button.LEFT, ButtonAction.DOWN))
+    assert sess.index == 1 and sess.status()["hint"] is None

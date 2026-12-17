@@ -18,6 +18,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Protocol
 
 import numpy as np
@@ -27,10 +28,14 @@ from wandpoint.config import AppConfig, PointerMode, save_config
 from wandpoint.desktop.monitors import Monitor, Rect, select_target, target_monitor
 from wandpoint.desktop.win32_input import MouseButton, MouseController
 from wandpoint.filters import Ema, OneEuro2D, RateMeter
-from wandpoint.geometry import ray_from_orientation, ray_rates, rotation_matrix, tilt_features, wrap_deg
+from wandpoint.geometry import (
+    GYRO_CONVENTIONS, GyroAxisCheck, canonical_rot, gyro_prior_from_user_agent, ray_from_orientation, ray_rates,
+    rotation_matrix, tilt_features, wrap_deg,
+)
 from wandpoint.ml.calibrate import CalibrationProfile, CalibrationSample, CalibrationSession, fit_calibration
 from wandpoint.ml.features import AnchorDelta, fusion_feature_vector, gravity_in_device, imu_feature_vector
 from wandpoint.ml.inference import DEFAULT_STATE_PROBS, FusionRuntime, IntentOutput, IntentRuntime, load_fusion
+from wandpoint.motion import MotionSettings, RelativePointer
 from wandpoint.pointer import CamMapping, PointerChannel, RayMapping
 from wandpoint.protocol import (
     Button, ButtonAction, ButtonPacket, ImuFlags, ImuPacket, PingPacket, ScrollPacket, ScrollPhase,
@@ -44,6 +49,12 @@ VISION_MAX_AGE_S = 0.25
 HEURISTIC_GATE_S = 0.07
 CAL_WINDOW = (0.30, 0.04)  # seconds before the tap that are averaged
 DRIFT_SIGMA_REF = 0.02  # uv units: drift observation std at which confidence = 0.5
+DRIFT_LIMIT_UV = 0.08  # the webcam drift observer may never move the cursor more than this
+CAL_MAX_SPREAD_DEG = 1.2  # a calibration tap is rejected if the hand moved more than this
+VISION_TRUST_LOO_UV = 0.15  # absolute style uses the webcam only if calibration showed it predicts this well
+VISION_TRUST_POINTS = 6
+AUTO_CHUNK_FRAMES = 60 * 300  # flush the everyday recording every ~5 minutes of phone time
+AUTO_MIN_FRAMES = 600  # don't keep chunks shorter than ~10 s
 
 
 class VisionProvider(Protocol):
@@ -77,35 +88,12 @@ class LatencyStat:
         return {"mean": float(a.mean()), "p95": float(np.percentile(a, 95)), "max": float(a.max())}
 
 
-class SignCheck:
-    """Verifies gyro-derived ray rates agree in sign with orientation differences (platform quirks)."""
-
-    def __init__(self, min_votes: int = 80) -> None:
-        self.min_votes = min_votes
-        self.votes = [0, 0]
-        self.n = [0, 0]
-        self.sign = [1.0, 1.0]
-        self.decided = [False, False]
-
-    def update(self, axis: int, gyro_rate: float, ori_rate: float) -> None:
-        if self.decided[axis] or abs(gyro_rate) < 15.0 or abs(ori_rate) < 15.0:
-            return
-        self.votes[axis] += 1 if gyro_rate * ori_rate > 0 else -1
-        self.n[axis] += 1
-        if self.n[axis] >= self.min_votes:
-            ratio = self.votes[axis] / self.n[axis]
-            self.decided[axis] = True
-            if ratio < -0.3:
-                self.sign[axis] = -1.0
-                log.warning("gyro %s axis sign inverted relative to orientation; compensating",
-                            ("yaw", "pitch")[axis])
-
-
 @dataclass
 class ModeTrace:
     uv: tuple[float, float] = (0.5, 0.5)
     filt: OneEuro2D = field(default_factory=OneEuro2D)
     out: tuple[float, float] = (0.5, 0.5)
+    rel: RelativePointer = field(default_factory=RelativePointer)
 
 
 class Engine:
@@ -122,6 +110,8 @@ class Engine:
         overlay_factory: OverlayFactory | None = None,
         clock: Callable[[], float] = time.perf_counter,
         persist_settings: bool = True,
+        auto_record_dir: Path | None = None,
+        auto_record_cap_mb: float = 300.0,
     ) -> None:
         self.cfg = cfg
         self.mouse = mouse
@@ -142,7 +132,7 @@ class Engine:
         self.profile: CalibrationProfile | None = None
         self.hand_ref: tuple[float, float, float] | None = None
         self.face_ref: tuple[float, float, float] | None = None
-        self.channels = {"fused": PointerChannel("fused"), "imu": PointerChannel("imu")}
+        self.channels = {"fused": PointerChannel("fused"), "imu": PointerChannel("imu"), "point": PointerChannel("point")}
         self.cam_offset = (0.0, 0.0)
         self.traces = {m: ModeTrace() for m in PointerMode}
         self._configure_filters()
@@ -158,7 +148,7 @@ class Engine:
         self._ori_prev: tuple[float, float] | None = None
         self._first_frame = True
         self._r = np.eye(3)
-        self.sign_check = SignCheck()
+        self.gyro_axes = GyroAxisCheck()
         self._pending_onset = {MouseButton.LEFT: False, MouseButton.RIGHT: False}
         self._last_tap_s = -1e9
         self._last_flick_s = -1e9
@@ -190,6 +180,12 @@ class Engine:
         self.last_calibration: CalibrationSession | None = None
         self._overlay: CalibrationOverlayLike | None = None
         self.recorder = SessionRecorder()
+        self.auto_record_dir = auto_record_dir
+        self.auto_recorder = SessionRecorder(cap_mb=auto_record_cap_mb) if auto_record_dir is not None else None
+        self.on_auto_chunk: Callable[[Path], None] | None = None
+        self.personal: Any = None  # PersonalTrainer (duck-typed: status/trigger/revert)
+        self._point_yaw_stale = False
+        self._simulated_phone = False
         self._lock = threading.RLock()
         if profile is not None:
             self.apply_profile(profile, anchor_now=False)
@@ -201,8 +197,57 @@ class Engine:
 
     def _configure_filters(self) -> None:
         p = self.cfg.pointer
+        ms = self.motion_settings()
         for tr in self.traces.values():
             tr.filt.configure(p.one_euro_min_cutoff, p.one_euro_beta, p.one_euro_d_cutoff)
+            tr.rel.configure(ms)
+
+    def motion_settings(self) -> MotionSettings:
+        """Relative/point-style gains. Calibration (if any) sets the natural span.
+
+        In point style the full-speed gain is exactly 1 and sensitivity is ignored: the cursor has to
+        move as far as the pointing direction does, or the pull would keep fighting the gain."""
+        p = self.cfg.pointer
+        sx, sy = p.h_span_deg, p.v_span_deg
+        if self.profile is not None:
+            sx = float(self.profile.report.get("h_span_deg", sx)) or sx
+            sy = float(self.profile.report.get("v_span_deg", sy)) or sy
+        if p.style == "point":
+            return MotionSettings(
+                span_x_deg=sx, span_y_deg=sy, still_threshold_dps=p.still_threshold_dps,
+                precision_gain=min(p.precision_gain, 1.0), fast_gain=1.0, pull_deg=max(p.point_pull_deg, 0.1),
+            )
+        k = max(p.sensitivity, 0.05)
+        return MotionSettings(
+            span_x_deg=sx / k, span_y_deg=sy / k, still_threshold_dps=p.still_threshold_dps,
+            precision_gain=p.precision_gain, fast_gain=p.fast_gain,
+        )
+
+    @property
+    def relative(self) -> bool:
+        """Point and relative styles both drive the cursor through RelativePointer."""
+        return self.cfg.pointer.style != "absolute"
+
+    def pointing_uv(self) -> tuple[float, float] | None:
+        """Where the phone actually points (point style only). Unlike the other channels this one is
+        never re-anchored to the cursor, which is what keeps cursor and phone in step."""
+        if self.cfg.pointer.style != "point":
+            return None
+        ch = self.channels["point"]
+        if ch.ref is None:
+            ch.anchor(self.mapping, *self.fused_ray, self.traces[PointerMode.FUSED_NN].out)
+            self._point_yaw_stale = False
+        elif self._point_yaw_stale:
+            ch.anchor_yaw(self.mapping, *self.fused_ray, self.traces[PointerMode.FUSED_NN].out[0])
+            self._point_yaw_stale = False
+        return ch.uv(self.mapping, *self.fused_ray)
+
+    def vision_trusted(self) -> bool:
+        """Absolute-style fusion only listens to the webcam if calibration proved it predicts the cursor."""
+        if self.profile is None:
+            return False
+        r = self.profile.report
+        return r.get("cam_points", 0.0) >= VISION_TRUST_POINTS and r.get("cam_loo_err_uv", 1.0) <= VISION_TRUST_LOO_UV
 
     def _vision_latest(self, now: float) -> VisionResult | None:
         if self.vision is None or not self.cfg.vision.enabled:
@@ -226,6 +271,7 @@ class Engine:
             except (OSError, RuntimeError, KeyError) as exc:
                 log.warning("adapted fusion model unavailable (%s); using baseline", exc)
         self.drift = (0.0, 0.0)
+        self._configure_filters()
         if anchor_now:
             for ch in self.channels.values():
                 ch.ref = profile.ref_ray
@@ -236,21 +282,39 @@ class Engine:
             self.cam_offset = (0.0, 0.0)
         else:
             self._first_frame = True
+        # A profile fitted just now matches this connection's heading; one loaded from disk does not.
+        self._point_yaw_stale = not anchor_now
 
     # ----------------------------------------------------------- connection
     def on_phone_connected(self, info: dict[str, Any]) -> None:
         with self._lock:
             self.connected = True
+            self._simulated_phone = False
             self._last_t_ms = None
             self._yaw_raw_prev = None
+            self._ori_prev = None
             self._first_frame = True
+            self._point_yaw_stale = True  # new page load = new iOS heading reference
             if self.intent:
                 self.intent.reset()
             self.clutch.connect()
 
+    def on_phone_hello(self, info: dict[str, Any]) -> None:
+        with self._lock:
+            ua = str(info.get("ua", ""))
+            if not self.gyro_axes.decided or self.gyro_axes.convention != gyro_prior_from_user_agent(ua):
+                self.gyro_axes.reset(gyro_prior_from_user_agent(ua))
+            # The simulated phone must never end up in the user's personal training data.
+            if ua.startswith("wandpoint-sim"):
+                self._simulated_phone = True
+                if self.auto_recorder is not None and self.auto_recorder.active:
+                    self.auto_recorder.discard()
+                log.info("simulated phone: everyday recording paused for this connection")
+
     def on_phone_disconnected(self) -> None:
         with self._lock:
             self.connected = False
+            self._flush_auto(restart=False)
             self.clutch.disconnect()
             self.mouse.release_all()
             self.drag_locked = False
@@ -292,13 +356,14 @@ class Engine:
                 yaw_u = self.ori_ray[0] + wrap_deg(yaw_raw - self._yaw_raw_prev)
             self._yaw_raw_prev = yaw_raw
             self.ori_ray = (yaw_u, pitch)
-        yaw_rate, pitch_rate, roll_rate = ray_rates(self._r, p.rot)
         if self._ori_prev is not None and ori_valid:
-            self.sign_check.update(0, yaw_rate, (self.ori_ray[0] - self._ori_prev[0]) / dt)
-            self.sign_check.update(1, pitch_rate, (self.ori_ray[1] - self._ori_prev[1]) / dt)
+            ori_rates = ((self.ori_ray[0] - self._ori_prev[0]) / dt, (self.ori_ray[1] - self._ori_prev[1]) / dt)
+            if self.gyro_axes.update(self._r, p.rot, ori_rates):
+                log.info("gyro axis order: %s (agreement with orientation %s)", self.gyro_axes.convention,
+                         {k: round(v, 2) for k, v in self.gyro_axes.scores.items()})
         self._ori_prev = self.ori_ray if ori_valid else self._ori_prev
-        yaw_rate *= self.sign_check.sign[0]
-        pitch_rate *= self.sign_check.sign[1]
+        rot = canonical_rot(p.rot, self.gyro_axes.convention)
+        yaw_rate, pitch_rate, roll_rate = ray_rates(self._r, rot)
 
         tilt = tilt_features(p.ori if ori_valid else None, p.acc_g)
         self.tilt_landscape, self.tilt_flat = tilt.landscape_deg, tilt.flat_tilt_deg
@@ -352,6 +417,8 @@ class Engine:
             fy += k * (self.ori_ray[0] - fy)
             fp += k * (self.ori_ray[1] - fp)
         self.fused_ray = (fy, fp)
+        raw_rates = (yaw_rate, pitch_rate)
+        clean_rates = (om[0] * damp, om[1] * damp)
 
         if (
             self.cfg.pointer.recenter_flick_enabled and self.intent_out is not None
@@ -365,7 +432,7 @@ class Engine:
         if self._first_frame:
             self._first_frame = False
             self._anchor_all(self._current_cursor_uv(), vision)
-        self._update_traces(now, dt, vision)
+        self._update_traces(now, dt, vision, raw_rates, clean_rates)
 
         if self.calibration is not None:
             self.history.append((now, self.ori_ray[0], self.ori_ray[1], *self._anchor_tuples(vision)))
@@ -374,8 +441,8 @@ class Engine:
             self._emit(self.traces[self.cfg.pointer.mode].out)
 
         self.proc_ms.add((self.clock() - now) * 1000.0)
-        if self.recorder.active:
-            self._record(p, now)
+        if self.recorder.active or self.auto_recorder is not None:
+            self._record(p, now, feat, vision, raw_rates, clean_rates)
 
     def _anchor_tuples(self, vision: VisionResult | None):
         if vision is None:
@@ -389,6 +456,8 @@ class Engine:
 
     def _deltas(self, vision: VisionResult | None) -> tuple[AnchorDelta, AnchorDelta]:
         hd, fd = AnchorDelta(), AnchorDelta()
+        if not self.vision_trusted():
+            return hd, fd
         if vision is not None and vision.hand is not None and self.hand_ref is not None:
             h = vision.hand
             hd = AnchorDelta(h.x - self.hand_ref[0], h.y - self.hand_ref[1], h.s - self.hand_ref[2], h.conf)
@@ -397,7 +466,23 @@ class Engine:
             fd = AnchorDelta(f.x - self.face_ref[0], f.y - self.face_ref[1], f.s - self.face_ref[2], f.conf)
         return hd, fd
 
-    def _update_traces(self, now: float, dt: float, vision: VisionResult | None) -> None:
+    def _update_traces(
+        self, now: float, dt: float, vision: VisionResult | None,
+        raw_rates: tuple[float, float] = (0.0, 0.0), clean_rates: tuple[float, float] = (0.0, 0.0),
+    ) -> None:
+        if self.relative:
+            fused = self.traces[PointerMode.FUSED_NN]
+            target = self.pointing_uv() if self.clutch.state is ClutchState.AIMING else None
+            fused.uv = fused.out = fused.rel.step(clean_rates[0], clean_rates[1], dt, target)
+            imu = self.traces[PointerMode.IMU_ONLY]
+            imu.uv = imu.out = imu.rel.step(raw_rates[0], raw_rates[1], dt)
+            cam = self.traces[PointerMode.WEBCAM_ONLY]
+            cam_uv = self._cam_uv(vision)
+            if cam_uv is not None:
+                cam.uv = cam_uv
+            cam.out = cam.filt(cam.uv, now)
+            self.parallax = (0.0, 0.0)
+            return
         fused_ch = self.channels["fused"]
         dyaw, dpitch = fused_ch.rel(*self.fused_ray)
         base = self.mapping(dyaw, dpitch)
@@ -415,6 +500,7 @@ class Engine:
                 for i in range(2):
                     conf = hd.conf / (1.0 + math.exp(out.drift_logvar[i]) / DRIFT_SIGMA_REF**2)
                     d[i] += a * conf * (out.drift[i] - d[i])
+                    d[i] = min(max(d[i], -DRIFT_LIMIT_UV), DRIFT_LIMIT_UV)
                 self.drift = (d[0], d[1])
         fused_uv = (u_imu[0] + self.parallax[0] + self.drift[0], u_imu[1] + self.parallax[1] + self.drift[1])
         self.traces[PointerMode.FUSED_NN].uv = fused_uv
@@ -487,12 +573,14 @@ class Engine:
             tr.uv = cursor_uv
             tr.out = cursor_uv
             tr.filt.reset(cursor_uv, now)
+            tr.rel.reset(cursor_uv)
 
     def recenter(self) -> None:
         with self._lock:
             center = (0.5, 0.5)
-            for name, ray in (("fused", self.fused_ray), ("imu", self.imu_ray)):
+            for name, ray in (("fused", self.fused_ray), ("imu", self.imu_ray), ("point", self.fused_ray)):
                 self.channels[name].recenter(self.mapping, *ray, center)
+            self._point_yaw_stale = False
             self.drift = (0.0, 0.0)
             vision = self._vision_latest(self.clock())
             if self.profile is None and vision is not None and vision.hand is not None and vision.hand.conf > 0.3:
@@ -507,6 +595,7 @@ class Engine:
             for tr in self.traces.values():
                 tr.uv = tr.out = center
                 tr.filt.reset(center, now)
+                tr.rel.reset(center)
             if self._may_move():
                 self._emit(center)
             log.info("recentered")
@@ -533,6 +622,8 @@ class Engine:
     def _on_button(self, b: ButtonPacket) -> None:
         now = b.recv_s or self.clock()
         self.recorder.event(now, "button", float(b.button), float(b.action))
+        if self.auto_recorder is not None and not self._simulated_phone:
+            self.auto_recorder.event(now, "button", float(b.button), float(b.action))
         if b.button in (Button.LEFT, Button.RIGHT) and b.action is ButtonAction.DOWN:
             self._last_tap_s = now
             self._pending_onset[MouseButton.LEFT if b.button is Button.LEFT else MouseButton.RIGHT] = True
@@ -563,6 +654,8 @@ class Engine:
     def _on_scroll(self, s: ScrollPacket) -> None:
         now = s.recv_s or self.clock()
         self.recorder.event(now, "scroll", float(s.phase), s.dx, s.dy)
+        if self.auto_recorder is not None and not self._simulated_phone:
+            self.auto_recorder.event(now, "scroll", float(s.phase), s.dx, s.dy)
         if s.phase is ScrollPhase.BEGIN:
             self.scroll_hold = True
         elif s.phase in (ScrollPhase.MOMENTUM_END, ScrollPhase.CANCEL):
@@ -620,14 +713,23 @@ class Engine:
             return
         yaws = np.array([r[1] for r in rows])
         pitches = np.array([r[2] for r in rows])
+        spread = float(np.hypot(yaws.std(), pitches.std()))
+        if spread > CAL_MAX_SPREAD_DEG:
+            sess.hint = (f"Point {sess.index + 1}: your hand was still moving ({spread:.1f} deg). "
+                         "Hold the phone steady on the target, then tap.")
+            log.info("calibration tap rejected: spread %.2f deg", spread)
+            if self._overlay is not None:
+                self._overlay.set_index(sess.index)
+            return
+        sess.hint = None
         hands = [r[3] for r in rows if r[3] is not None]
         faces = [r[4] for r in rows if r[4] is not None]
         sample = CalibrationSample(
             target_u=target[0], target_v=target[1],
-            yaw=float(yaws.mean()), pitch=float(pitches.mean()),
+            yaw=float(np.median(yaws)), pitch=float(np.median(pitches)),
             hand=tuple(np.mean(hands, axis=0)) if hands else None,  # type: ignore[arg-type]
             face=tuple(np.mean(faces, axis=0)) if faces else None,  # type: ignore[arg-type]
-            n_frames=len(rows), spread_deg=float(np.hypot(yaws.std(), pitches.std())),
+            n_frames=len(rows), spread_deg=spread,
         )
         sess.add(sample)
         log.info("calibration point %d/%d: yaw %.2f pitch %.2f (spread %.2f deg)",
@@ -665,8 +767,19 @@ class Engine:
             self.calibration = None
             if profile is not None:
                 self.apply_profile(profile, anchor_now=True)
-                err_px = profile.report.get("ray_loo_err_uv", 0.0) * self.rect.width
-                msg = f"Calibrated  -  ~{err_px:.0f}px cross-validated error"
+                # Grade in degrees of aim: eyeballing a phone edge at a target is good to about 2-4 deg,
+                # and steadiness was already enforced per tap, so "slower" is not the useful advice here.
+                rep = profile.report
+                err_deg = rep.get("ray_loo_err_uv", 0.0) * rep.get("h_span_deg", self.cfg.pointer.h_span_deg)
+                if err_deg <= 3.5:
+                    grade = "good"
+                elif err_deg <= 6.0:
+                    grade = "OK"
+                else:
+                    grade = "rough - try again, holding the phone the way you normally do"
+                msg = f"Calibrated ({grade}): aim matches the screen to about {err_deg:.1f} deg"
+                if self.vision_trusted() and self.cfg.pointer.style == "absolute":
+                    msg += ", webcam helping"  # only worth saying when it is on; it is optional
             else:
                 msg = f"Calibration failed: {error}"
             if self._overlay is not None:
@@ -675,17 +788,65 @@ class Engine:
             log.info(msg)
 
     # ----------------------------------------------------------- recording
-    def _record(self, p: ImuPacket, now: float) -> None:
+    def _record(
+        self, p: ImuPacket, now: float, feat: np.ndarray, vision: VisionResult | None,
+        raw_rates: tuple[float, float], clean_rates: tuple[float, float],
+    ) -> None:
+        """One telemetry row. Camera images are never stored - only the tracked anchor numbers."""
         io = self.intent_out
-        self.recorder.frame(
+        nan4 = (math.nan,) * 4
+        hand, face = self._anchor_tuples(vision)
+        row = dict(
             t=now, t_ms=p.t_ms, flags=int(p.flags),
-            acc=p.acc, acc_g=p.acc_g, rot=p.rot, interval_ms=p.interval_ms, ori=p.ori,
+            acc=p.acc, acc_g=p.acc_g, rot=canonical_rot(p.rot, self.gyro_axes.convention),
+            gyro_conv=float(GYRO_CONVENTIONS.index(self.gyro_axes.convention)),
+            interval_ms=p.interval_ms, ori=p.ori,
+            feat=feat, raw_rates=raw_rates, clean_rates=clean_rates,
             state=list(ClutchState).index(self.clutch.state),
+            mode=list(PointerMode).index(self.cfg.pointer.mode), relative=1.0 if self.relative else 0.0,
+            moving=1.0 if self._may_move() else 0.0,
             ori_ray=self.ori_ray, fused_ray=self.fused_ray, imu_ray=self.imu_ray,
             uv_fused=self.traces[PointerMode.FUSED_NN].out, uv_imu=self.traces[PointerMode.IMU_ONLY].out,
             uv_cam=self.traces[PointerMode.WEBCAM_ONLY].out, gate=self.gate,
-            omega_hat=(io.yaw_rate, io.pitch_rate) if io else (0.0, 0.0),
+            omega_hat=(io.yaw_rate, io.pitch_rate) if io else (math.nan, math.nan),
+            hand=hand or nan4, face=face or nan4,
         )
+        if self.recorder.active:
+            self.recorder.frame(**row)
+        auto = self.auto_recorder
+        if auto is not None and not self._simulated_phone:
+            if not auto.active and self.auto_record_dir is not None:
+                auto.start(self.auto_record_dir, prefix="auto")
+            auto.frame(**row)
+            if auto.n_frames >= AUTO_CHUNK_FRAMES:
+                self._flush_auto(restart=True)
+
+    def _flush_auto(self, restart: bool) -> None:
+        auto = self.auto_recorder
+        if auto is None or not auto.active:
+            return
+        if auto.n_frames < AUTO_MIN_FRAMES:
+            auto.discard()
+        else:
+            auto.stop(background=True, on_saved=self.on_auto_chunk)
+        if restart and self.auto_record_dir is not None:
+            auto.start(self.auto_record_dir, prefix="auto")
+
+    def replace_intent(self, runtime: IntentRuntime) -> None:
+        """Hot-swap the intent model (e.g. after personal fine-tuning) without dropping a frame."""
+        with self._lock:
+            runtime.reset()
+            self.intent = runtime
+            log.info("intent model swapped (%s)", runtime.source)
+
+    def apply_auto_still_threshold(self, value: float) -> None:
+        with self._lock:
+            if not self.cfg.pointer.auto_still_threshold:
+                return
+            self.cfg.pointer.still_threshold_dps = round(float(value), 2)
+            self._configure_filters()
+            self._persist()
+            log.info("still threshold tuned to %.2f deg/s from your clicks", value)
 
     # ------------------------------------------------------- status / HUD
     def fusion_status(self) -> str:
@@ -724,9 +885,17 @@ class Engine:
             io = self.intent_out
             cal = self.calibration.status() if self.calibration is not None else None
             last_cal = self.last_calibration
+            sel = self.traces[self.cfg.pointer.mode].rel
             return {
                 "state": self.clutch.state.value,
                 "mode": self.cfg.pointer.mode.value,
+                "style": self.cfg.pointer.style,
+                "motion": {"speed_dps": sel.speed, "gain": sel.gain,
+                           "still_threshold_dps": self.cfg.pointer.still_threshold_dps},
+                "vision_trusted": self.vision_trusted(),
+                "personal": self.personal.status() if self.personal is not None else None,
+                "auto_record": {"enabled": self.auto_recorder is not None,
+                                "frames": self.auto_recorder.n_frames if self.auto_recorder is not None else 0},
                 "output": self.cfg.pointer.output_enabled,
                 "frozen": self.scroll_hold,
                 "drag_locked": self.drag_locked,
@@ -787,8 +956,9 @@ class Engine:
                         "landscape_engage_deg", "landscape_release_deg", "debounce_ms", "flat_enabled",
                         "flat_tilt_deg", "scroll_freezes_cursor")},
                     "pointer": {k: getattr(self.cfg.pointer, k) for k in (
-                        "one_euro_min_cutoff", "one_euro_beta", "recoil_damping", "h_span_deg", "v_span_deg",
-                        "recenter_flick_enabled")},
+                        "style", "point_pull_deg", "sensitivity", "still_threshold_dps", "auto_still_threshold", "precision_gain",
+                        "fast_gain", "one_euro_min_cutoff", "one_euro_beta", "recoil_damping", "h_span_deg",
+                        "v_span_deg", "recenter_flick_enabled")},
                     "scroll": {"natural": self.cfg.scroll.natural, "wheel_units_per_px": self.cfg.scroll.wheel_units_per_px},
                 },
             }
@@ -831,12 +1001,21 @@ class Engine:
                     return {"ok": True, "path": str(self.recorder.start())}
                 path = self.recorder.stop()
                 return {"ok": True, "path": None if path is None else str(path)}
+            if name == "finetune_now":
+                if self.personal is None:
+                    return {"ok": False, "error": "personal training is not available"}
+                return self.personal.trigger(force=True)
+            if name == "revert_personal":
+                if self.personal is None:
+                    return {"ok": False, "error": "personal training is not available"}
+                return self.personal.revert()
             if name == "clear_calibration":
                 self.profile = None
                 self.mapping = RayMapping(self.cfg.pointer.h_span_deg, self.cfg.pointer.v_span_deg)
                 self.cam_mapping = CamMapping()
                 self.hand_ref = self.face_ref = None
                 self.drift = (0.0, 0.0)
+                self._configure_filters()
                 self.recenter()
                 return {"ok": True}
         return {"ok": False, "error": f"unknown command {name}"}
@@ -855,8 +1034,9 @@ class Engine:
     _SETTABLE = {
         "clutch": {"landscape_engage_deg", "landscape_release_deg", "debounce_ms", "flat_enabled",
                    "flat_tilt_deg", "scroll_freezes_cursor"},
-        "pointer": {"one_euro_min_cutoff", "one_euro_beta", "recoil_damping", "h_span_deg", "v_span_deg",
-                    "recenter_flick_enabled"},
+        "pointer": {"style", "point_pull_deg", "sensitivity", "still_threshold_dps", "auto_still_threshold", "precision_gain",
+                    "fast_gain", "one_euro_min_cutoff", "one_euro_beta", "recoil_damping", "h_span_deg",
+                    "v_span_deg", "recenter_flick_enabled"},
         "scroll": {"natural", "wheel_units_per_px"},
     }
 
@@ -869,13 +1049,21 @@ class Engine:
             new = bool(value) if isinstance(current, bool) else type(current)(value)
         except (TypeError, ValueError):
             return {"ok": False, "error": "bad value"}
+        if key == "style" and new not in ("point", "relative", "absolute"):
+            return {"ok": False, "error": "style must be point, relative or absolute"}
+        if isinstance(new, float) and not math.isfinite(new):
+            return {"ok": False, "error": "bad value"}
         if key == "landscape_release_deg" and new >= self.cfg.clutch.landscape_engage_deg:
             return {"ok": False, "error": "release angle must be below the engage angle"}
         if key == "landscape_engage_deg" and new <= self.cfg.clutch.landscape_release_deg:
             return {"ok": False, "error": "engage angle must be above the release angle"}
         setattr(target, key, new)
-        if section == "pointer" and key.startswith("one_euro"):
+        if section == "pointer" and key == "still_threshold_dps":
+            self.cfg.pointer.auto_still_threshold = False  # a manual choice wins over auto-tuning
+        if section == "pointer":
             self._configure_filters()
+        if section == "pointer" and key == "style" and self.clutch.state is ClutchState.AIMING:
+            self._anchor_all(self._current_cursor_uv(), self._vision_latest(self.clock()))
         if section == "pointer" and key in ("h_span_deg", "v_span_deg") and self.profile is None:
             self.mapping = RayMapping(self.cfg.pointer.h_span_deg, self.cfg.pointer.v_span_deg)
         self._persist()
@@ -888,6 +1076,7 @@ class Engine:
     def shutdown(self) -> None:
         with self._lock:
             self.mouse.release_all()
+            self._flush_auto(restart=False)
             if self.recorder.active:
                 self.recorder.stop()
             if self._overlay is not None:

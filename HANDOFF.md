@@ -1,6 +1,7 @@
 # WandPoint — handoff
 
-Living status document. Last updated: 2026-12-17 (Milestones 1–6 complete).
+Living status document. Last updated: 2026-12-17 (Milestones 1–6 complete; first real-phone test
+fixed in Milestone 7).
 
 ## Status by milestone
 
@@ -12,8 +13,73 @@ Living status document. Last updated: 2026-12-17 (Milestones 1–6 complete).
 | 4 | `IMUIntentTCN`, `FusionPointerNet`, synthetic data, training, ONNX export, runtimes | done | `test_ml`, `checkpoints/metrics.json`, `wandpoint bench` |
 | 5 | 9-point calibration wizard (Tk overlay), ridge/LOO fit, fusion fine-tune, recorder | done | `test_calibration` (live flow through the engine) |
 | 6 | Full HUD (traces, latency, NN, clutch, settings, ablation), end-to-end integration | done | `test_integration` (phone sim over WSS + synthetic camera + NN), HUD checked in a browser |
+| 7 | Fixes from the first real iPhone test: relative pointing, webcam trust gate, steadier calibration, wider camera view, everyday recording + personal fine-tuning | done | `test_motion`, `test_personal`, updated `test_calibration`; HUD checked in a browser; real Brio at 640x360 / 30 fps |
 
-Test suite: **70 passed**, 2 deselected (`hardware` marker: real SendInput, real webcam).
+Test suite: **94 passed**, 2 deselected (`hardware` marker: real SendInput, real webcam; both pass).
+
+## What the first real test showed (and what changed)
+
+Taken from the 11:21 run log and `.wandpoint/calibration.json`:
+
+- **Jitter while holding still.** Absolute pointing at the calibrated 48° span is about 80 px per
+  degree on the 4K screen, so normal hand sway appears directly as cursor jitter.
+  - Fix: the **relative style** is now the default (`wandpoint/motion.py`). It has a speed-adaptive
+    tremor filter, a two-stage stillness dead zone, pointer acceleration and edge slip.
+  - Simulated tremor (9 Hz 0.12° + slow 0.25° sway + noise): < 3 px total range, against > 30 px in
+    absolute style.
+- **Gets weird after a couple of minutes.** The webcam reported a confident "hand" (0.55–0.75) almost
+  all the time, even with the hand out of view. Its calibration fit was useless (LOO error 0.52 of
+  the screen). The fusion net's drift observer kept integrating that wrong anchor.
+  - Fix: the webcam is used only when calibration proves it predicts the cursor (≥ 6 points seen,
+    LOO error ≤ 0.15). The drift correction is clamped to ±0.08 of the screen.
+  - Relative style doesn't use an absolute anchor at all, so it can't drift.
+- **The second calibration was rushed.** About 1 s per point, with up to 3° of movement per tap. It
+  replaced a better one (≈ 500 px vs 220 px error).
+  - Fix: taps with more than 1.2° of hand movement are rejected and the HUD asks the user to hold
+    still. Samples now use the median, and the result message grades the fit (good / fair / poor).
+- **Small camera view.** 640x480 was a centre crop of the 16:9 sensor.
+  - Fix: 640x360 gives the full width at 30 fps. Settings migration v2 updates saved configs.
+  - Larger modes are 5 fps over DirectShow YUY2.
+- **Synthetic-only models.**
+  - **Everyday recording:** `ml.auto_record`, numbers only, no images, 5-minute chunks, 300 MB cap.
+    Writes are atomic.
+  - **Background fine-tuning:** `wandpoint/ml/personal.py`. It self-labels intended rate with a
+    zero-phase smoother, recoil from click timestamps, and landscape intent from clutch hindsight.
+  - **Accept rule:** a new model is kept only if it's better on held-out recent data and passes
+    synthetic safety checks. Revert is available, and history is kept.
+  - **Stillness threshold:** auto-tuned from the user's own hover speed before clicks.
+  - **Result:** for a simulated user with a 19 Hz / 3.5° thumb jolt, held-out recoil error dropped
+    from 20.2 to 2.2 °/s, and the absolute-style click kick from 5.5 to 1.3 px. Training took about
+    9 s on CPU.
+  - Dry runs and the simulated phone are never recorded.
+
+## Second real-phone test (12:26 run): why it felt worse, and the fixes
+
+- **The gyro axes were scrambled on iPhone.** WebKit reports `rotationRate` alpha/beta/gamma about
+  device x/y/z. The W3C spec, and the code, assumed z/x/y.
+  - Measured agreement with the orientation stream: 0.98/0.97 under the WebKit order, −0.21/0.06
+    under the spec order.
+  - Every gyro-driven cursor move on the real phone was wrong. Absolute style hid much of it because
+    it is pulled toward iOS attitude.
+  - Fix: `GyroAxisCheck` in `geometry.py`. It takes a user-agent prior, then decides from the data
+    within about 2–3 s of movement. Recordings now store canonical `rot` and a `gyro_conv` column.
+  - Personal training skips files without that column.
+- **Relative style lost the phone-to-cursor link.** In the log, the cursor sat a median 1700 px from
+  where the phone pointed. Your grip is a pointer grip, not a TV-remote grip.
+  - Fix: the new default **point** style (`RelativePointer` with `pull_deg`). It locks when still,
+    uses the precision gain on slow moves, and pulls toward the calibrated pointing direction in
+    proportion to quick turning.
+  - Replaying the real recording, the cursor-to-phone gap after calibration dropped from 1623 to
+    166 px median (p90 3982 → 571).
+  - Motion while the hand is nearly still is 8 px/s, against 147 px/s in laser-pointer style.
+- **The iOS heading restarts on every page load.** Calibration centre yaw was 17° at 11:21 and 2° at
+  12:26, while pitch matched.
+  - In point style, `PointerChannel.anchor_yaw` re-solves only the yaw reference on each connect.
+- **The calibration message read like an error.** "poor - try again, slower" plus "webcam assist off"
+  appeared even for very steady taps (0.14° spread).
+  - It is now graded in degrees of aim (≤ 3.5° good, ≤ 6° OK).
+  - The webcam is mentioned only when it is actually helping, in laser-pointer style.
+- Settings v3 migrates the old `relative` default to `point`.
 
 ## Key numbers (this laptop: Core Ultra 7 155H, CPU only)
 
@@ -28,10 +94,10 @@ Inference latency (`python -m wandpoint bench`):
 
 | Step | Mean |
 |---|---|
-| TCN, onnxruntime | 0.14 ms |
-| TCN, eager torch | 1.8 ms |
-| Fusion net, onnxruntime | 0.04 ms |
-| Engine per IMU packet, onnxruntime | 0.20 ms |
+| TCN, onnxruntime | 0.08 ms |
+| TCN, eager torch | 0.9 ms |
+| Fusion net, onnxruntime | 0.02 ms |
+| Engine per IMU packet, onnxruntime | 0.27 ms |
 
 Live HUD with the simulated phone: RTT about 1–2 ms on loopback. Estimated end-to-end latency is
 about 10 ms, mostly the 60 Hz sensor half-interval.
@@ -43,6 +109,8 @@ about 10 ms, mostly the 60 Hz sensor half-interval.
 .venv\Scripts\python -m wandpoint run                   # app; HUD at http://127.0.0.1:8080/hud
 .venv\Scripts\python -m wandpoint run --dry-run         # no real cursor movement
 .venv\Scripts\python -m wandpoint train                 # full baseline (~2 min); --quick for ~20 s
+.venv\Scripts\python -m wandpoint finetune              # personal fine-tune now (normally automatic)
+.venv\Scripts\python -m wandpoint models [--revert]      # which intent model is in use / back to baseline
 .venv\Scripts\python -m wandpoint bench
 .venv\Scripts\python -m wandpoint simulate-phone --seconds 20   # with `run` already going
 .venv\Scripts\python -m pytest                          # add `-m hardware` for real devices
@@ -57,7 +125,9 @@ about 10 ms, mostly the 60 Hz sensor half-interval.
   - `settings.json`
   - `calibration.json`
   - `fusion_adapted.pt` (per-user fine-tune made during calibration)
-  - `recordings/session-*.npz`
+  - `recordings/session-*.npz` (manual) and `recordings/auto/auto-*.npz` (everyday, capped)
+  - `models/imu_intent_tcn.{pt,onnx}` (personal model, preferred over the baseline when present),
+    `models/personal.json` (last training report), `models/history/`
   - `logs/` (JSON-lines)
 - Ports: 8443 HTTPS/WSS (phone), 8080 HTTP (setup page, CA download, QR; `/hud` loopback-only)
 
@@ -68,7 +138,9 @@ about 10 ms, mostly the 60 Hz sensor half-interval.
     the auto target.
   - DISPLAY1 is the laptop panel, 1920x1200 at 125%, at (3840, 960).
 - **Brio 101.**
-  - DirectShow offers YUY2 only, so capture is 640x480.
+  - DirectShow offers YUY2 only. 640x360 and 640x480 run at 30 fps; 864x480 and up run at 5 fps.
+    640x360 is the full sensor width, and 640x480 is a centre crop.
+  - The camera currently looks above desk height. Tilting it down would let it see a resting hand.
   - Auto exposure in a dim room gives 4–15 fps; manual exposure −5 gives 30 fps. The camera keeps
     manual exposure after exit.
   - The MSMF backend hung during probing. Use DirectShow.
@@ -100,18 +172,32 @@ about 10 ms, mostly the 60 Hz sensor half-interval.
   the current cursor, so the cursor never jumps.
 - If no TCN is loaded, a heuristic recoil gate (70 ms hold + 50 ms fade after each tap) keeps
   FUSED_NN usable.
+- `pointer.style`:
+  - `relative` (default) integrates the cleaned angular rate through `RelativePointer`.
+  - `absolute` uses the calibrated ray mapping, plus optional fusion.
+  - All traces run in both styles so the HUD can compare them. The style switch re-anchors, so the
+    cursor doesn't jump.
+- Saved settings hold every value, so changed defaults need a migration in `config.migrate_settings`
+  (bump `SETTINGS_VERSION`).
 - FusionPointerNet is applied only when a calibration profile exists. Parallax is multiplied by vision
   confidence inside the model, so the output degrades to IMU-only when there's no hand in view.
 
 ## Not done yet / next steps
 
-1. Live test on the real iPhone 17 Pro Max:
-   - Confirm the sign check (`SignCheck` in `engine.py`) and the default spans feel right.
-   - Then run calibration and tune the One-Euro min-cutoff and beta from the HUD.
-2. Record a few real sessions (HUD → Start recording) and fine-tune the TCN on them. `replay` already
-   streams `.npz` sessions through the engine. A training path from real recordings isn't written
-   yet; currently training is synthetic only.
-3. Optionally download `hand_landmarker.task` into `models/` and compare the trackers in the HUD.
-4. Git:
-   - Remote `origin` → `github.com/nithin-sai-ega/WandPoint` (public, empty).
-   - No commits yet; commit and push happen only with the owner's go-ahead.
+1. Third real-phone test in the point style. Check:
+   - hold-still steadiness
+   - sensitivity
+   - the precision and fast gains
+   - occasional lag (watch the HUD hand-speed meter)
+2. After 10+ minutes of normal use, check the HUD's **Your model** panel. The first personal
+   fine-tune should run on its own; `wandpoint finetune` forces it.
+3. The `FusionPointerNet` is still trained only on synthetic data and is only used in absolute style
+   with a trusted webcam. Fine-tuning it on real data would need calibration taps and clicks as
+   absolute targets.
+4. A stronger hand detector would make the webcam useful at desk height, for example the MediaPipe
+   model in `models/`. So would a camera tilted down.
+5. Git:
+   - Milestones 1–6 are being committed locally, from the frozen snapshot `refs/snapshots/milestones`.
+     Delete that ref after the last commit.
+   - This milestone's changes are still uncommitted.
+   - Nothing is pushed; push only with the owner's go-ahead.

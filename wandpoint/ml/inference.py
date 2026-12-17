@@ -91,7 +91,10 @@ class IntentRuntime:
         self.filled = 0
         self.runtime = _pick_runtime(runtime, checkpoint.with_suffix(".onnx"))
         self._ort = _OrtSession(checkpoint.with_suffix(".onnx")) if self.runtime == "onnx" else None
-        log.info("IMU intent TCN loaded (%s runtime, window %d)", self.runtime, self.window)
+        self.checkpoint = checkpoint
+        self.source = "personal" if checkpoint.parent.name == "models" else "baseline"
+        log.info("IMU intent TCN loaded from %s (%s, %s runtime, window %d)", checkpoint.name, self.source,
+                 self.runtime, self.window)
 
     def reset(self) -> None:
         self.filled = 0

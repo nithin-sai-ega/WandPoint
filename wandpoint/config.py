@@ -18,6 +18,8 @@ from wandpoint import STATE_DIR
 
 log = logging.getLogger(__name__)
 
+SETTINGS_VERSION = 3
+
 
 class PointerMode(str, Enum):
     FUSED_NN = "FUSED_NN"
@@ -58,6 +60,16 @@ class ClutchConfig:
 class PointerConfig:
     mode: PointerMode = PointerMode.FUSED_NN
     target_monitor: str = "auto"  # "auto" (largest), "primary", "all", or a device name like \\.\DISPLAY2
+    # "point": cursor follows where the phone points, locks while you hold still, slows for fine moves.
+    # "relative": pure air mouse (cursor moves by how much you turn; dead zone + acceleration).
+    # "absolute": laser pointer (cursor sits exactly where the phone points; shows hand sway).
+    style: str = "point"
+    point_pull_deg: float = 2.5  # point style: degrees of quick turning that close ~63% of the gap
+    sensitivity: float = 1.0  # relative style: multiplies the turn-to-cursor gain
+    still_threshold_dps: float = 2.0  # relative style: hand speed below which the cursor holds still
+    auto_still_threshold: bool = True  # let personal training tune still_threshold_dps from your clicks
+    precision_gain: float = 0.35  # relative style: gain for slow moves (fine control)
+    fast_gain: float = 1.6  # relative style: gain for quick flicks
     h_span_deg: float = 40.0  # wand yaw sweep that covers the monitor width (pre-calibration)
     v_span_deg: float = 24.0
     one_euro_min_cutoff: float = 1.0
@@ -84,9 +96,10 @@ class VisionConfig:
     enabled: bool = True
     camera_name_hint: str = "Brio"
     camera_index: int = -1  # -1 = resolve by name hint, else explicit DirectShow index
-    # The Brio 101 only negotiates YUY2 through DirectShow; 640x480 keeps 30 fps over USB 2.0.
+    # The Brio 101 only negotiates YUY2 through DirectShow, which caps larger modes at 5 fps.
+    # 640x360 keeps 30 fps *and* the sensor's full 16:9 width (640x480 is a centre crop: ~25% narrower).
     width: int = 640
-    height: int = 480
+    height: int = 360
     fps: int = 30
     # Manual exposure (log2 seconds, DirectShow units). Auto exposure in dim rooms stretches frames
     # to 1/16 s and halves the frame rate; -5 (~31 ms) or -6 (~16 ms) holds 30 fps. 0 = leave on auto.
@@ -104,10 +117,17 @@ class MLConfig:
     window: int = 24
     torch_threads: int = 1
     runtime: str = "auto"  # "auto" | "torch" | "onnx"
+    # Everyday use is recorded (sensor features, clicks, cursor - never camera images) to
+    # .wandpoint/recordings/auto so the intent model can be fine-tuned on your own hand.
+    auto_record: bool = True
+    auto_record_cap_mb: float = 300.0
+    auto_finetune: bool = True
+    finetune_min_new_minutes: float = 10.0  # retrain after this much new aiming time
 
 
 @dataclass
 class AppConfig:
+    settings_version: int = SETTINGS_VERSION
     server: ServerConfig = field(default_factory=ServerConfig)
     clutch: ClutchConfig = field(default_factory=ClutchConfig)
     pointer: PointerConfig = field(default_factory=PointerConfig)
@@ -120,6 +140,23 @@ class AppConfig:
 
 
 T = TypeVar("T")
+
+
+def migrate_settings(data: dict[str, Any]) -> dict[str, Any]:
+    """Bring a saved settings.json up to date. Saved files hold every value, so changed defaults
+    would otherwise never reach existing installs."""
+    version = int(data.get("settings_version", 1))
+    if version < 2:
+        vision = data.get("vision", {})
+        if vision.get("width") == 640 and vision.get("height") == 480:  # old cropped default
+            vision["width"], vision["height"] = 640, 360
+    if version < 3:
+        pointer = data.get("pointer", {})
+        if pointer.get("style") == "relative":  # the v2 default, not a user choice
+            pointer["style"] = "point"
+        log.info("migrated settings from version %d to %d", version, SETTINGS_VERSION)
+    data["settings_version"] = SETTINGS_VERSION
+    return data
 
 
 def _to_jsonable(obj: Any) -> Any:
@@ -169,7 +206,7 @@ def load_config(path: Path | None = None) -> AppConfig:
     p = path or DEFAULT_SETTINGS_PATH
     if p.exists():
         try:
-            merge_into(cfg, json.loads(p.read_text(encoding="utf-8")))
+            merge_into(cfg, migrate_settings(json.loads(p.read_text(encoding="utf-8"))))
             log.info("loaded settings from %s", p)
         except (json.JSONDecodeError, ValueError) as exc:
             log.error("could not parse %s (%s); using defaults", p, exc)

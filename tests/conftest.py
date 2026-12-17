@@ -67,12 +67,12 @@ class Rig:
 
 
 def make_rig(cfg: AppConfig | None = None, *, intent=None, fusion=None, profile=None, vision=None,
-             clock=None) -> Rig:
+             clock=None, auto_record_dir: Path | None = None) -> Rig:
     cfg = cfg or AppConfig()
     clock = clock or SimClock()
     backend = RecordingMouseBackend()
     eng = Engine(cfg, MouseController(backend), [FAKE_MONITOR], intent=intent, fusion=fusion, profile=profile,
-                 vision=vision, clock=clock, persist_settings=False)
+                 vision=vision, clock=clock, persist_settings=False, auto_record_dir=auto_record_dir)
     eng.on_phone_connected({})
     return Rig(eng, backend, PhoneSimulator(rate_hz=60.0), clock)
 

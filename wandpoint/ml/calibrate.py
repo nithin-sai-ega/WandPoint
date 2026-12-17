@@ -212,6 +212,7 @@ class CalibrationSession:
         self.result: CalibrationProfile | None = None
         self.error: str | None = None
         self.cancelled = False
+        self.hint: str | None = None  # shown in the HUD when a tap was rejected
 
     @property
     def index(self) -> int:
@@ -236,6 +237,7 @@ class CalibrationSession:
             "total": len(self.targets),
             "target": self.current_target,
             "error": self.error,
+            "hint": self.hint,
             "report": None if self.result is None else self.result.report,
             "elapsed_s": time.perf_counter() - self.started,
         }

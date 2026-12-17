@@ -37,6 +37,67 @@ def ray_from_orientation(alpha_deg: float, beta_deg: float) -> tuple[float, floa
     return wrap_deg(yaw), pitch
 
 
+# DeviceMotion.rotationRate axis conventions. The W3C spec says alpha/beta/gamma are rates about
+# device z/x/y. WebKit (every browser on iPhone/iPad) reports them about x/y/z instead; measured on an
+# iPhone 17 Pro Max, iOS 18: correlation with orientation-derived body rates 0.97 under "webkit"
+# and about 0 under "w3c".
+GYRO_CONVENTIONS = ("w3c", "webkit")
+
+
+def canonical_rot(rot: tuple[float, float, float], convention: str) -> tuple[float, float, float]:
+    """Reorder a rotationRate sample into the W3C (alpha=z, beta=x, gamma=y) order ray_rates expects."""
+    if convention == "webkit":
+        return (rot[2], rot[0], rot[1])
+    return rot
+
+
+def gyro_prior_from_user_agent(ua: str) -> str:
+    return "webkit" if any(k in ua for k in ("iPhone", "iPad", "iPod")) else "w3c"
+
+
+class GyroAxisCheck:
+    """Decides the rotationRate convention from the data: whichever one makes the gyro agree with
+    the orientation stream wins. Starts from a user-agent prior and settles within a few seconds of
+    real movement, so an unexpected browser or OS change can't silently scramble the axes again."""
+
+    def __init__(self, prior: str = "w3c", min_samples: int = 90, min_rate_dps: float = 5.0) -> None:
+        self.convention = prior
+        self.min_samples = min_samples
+        self.min_rate_dps = min_rate_dps
+        self.decided = False
+        self.n = 0
+        self.scores: dict[str, float] = {c: 0.0 for c in GYRO_CONVENTIONS}
+        self._s = {c: np.zeros((2, 3)) for c in GYRO_CONVENTIONS}  # per axis: sum gx*ox, gx^2, ox^2
+
+    def reset(self, prior: str) -> None:
+        self.__init__(prior, self.min_samples, self.min_rate_dps)  # type: ignore[misc]
+
+    def update(self, r: np.ndarray, rot: tuple[float, float, float], ori_rates: tuple[float, float]) -> bool:
+        """Feed one sample; returns True when the convention was just decided."""
+        if self.decided or max(abs(ori_rates[0]), abs(ori_rates[1])) < self.min_rate_dps:
+            return False
+        if max(abs(ori_rates[0]), abs(ori_rates[1])) > 400.0:
+            return False  # orientation wrap or a dropped packet
+        for c in GYRO_CONVENTIONS:
+            g = ray_rates(r, canonical_rot(rot, c))
+            s = self._s[c]
+            for k in range(2):
+                s[k] += (g[k] * ori_rates[k], g[k] * g[k], ori_rates[k] * ori_rates[k])
+        self.n += 1
+        if self.n < self.min_samples:
+            return False
+        for c in GYRO_CONVENTIONS:
+            s = self._s[c]
+            self.scores[c] = float(np.mean(s[:, 0] / np.sqrt(np.maximum(s[:, 1] * s[:, 2], 1e-9))))
+        best = max(self.scores, key=self.scores.__getitem__)
+        if self.scores[best] < 0.5:
+            self.reset(self.convention)  # not enough clean motion yet; keep the prior and retry
+            return False
+        self.convention = best
+        self.decided = True
+        return True
+
+
 def wrap_deg(angle: float) -> float:
     return (angle + 180.0) % 360.0 - 180.0
 

@@ -6,7 +6,7 @@ let ws = null;
 let snap = null;
 const trails = { FUSED_NN: [], IMU_ONLY: [], WEBCAM_ONLY: [] };
 const sparkHist = [];
-let settingsBuilt = false;
+let settingsKey = '';
 
 function send(cmd) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(cmd)); }
 
@@ -53,6 +53,9 @@ function render() {
   $('fusion').textContent = s.fusion;
   $('output').checked = s.output;
   document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === s.mode));
+  document.querySelectorAll('#styles button').forEach((b) => b.classList.toggle('on', b.dataset.style === s.style));
+  renderMotion(s);
+  renderPersonal(s.personal, s.auto_record);
   $('record').textContent = s.recording ? 'Stop recording' : 'Start recording';
   $('record').classList.toggle('rec', s.recording);
   $('calibrate').textContent = s.calibration ? `Calibrating ${s.calibration.index}/${s.calibration.total} (cancel)` : 'Calibrate (9 points)';
@@ -103,9 +106,16 @@ function render() {
   const rep = s.calibration_report;
   kv($('calkv'), rep && rep.ray_loo_err_uv !== undefined ? [
     ['calibration', `${s.calibrated ? 'active' : 'none'} · ${rep.points} pts · degree ${rep.ray_degree}`],
-    ['cross-validated error', `${fmt(rep.ray_loo_err_uv * s.target_rect[2], 0)} px  (fit ${fmt(rep.ray_fit_err_uv * s.target_rect[2], 0)} px)`],
+    ['aim match', `±${fmt(rep.ray_loo_err_uv * rep.h_span_deg, 1)}°  (≈${fmt(rep.ray_loo_err_uv * s.target_rect[2], 0)} px, cross-validated)`],
     ['spans', `${fmt(rep.h_span_deg, 1)}° × ${fmt(rep.v_span_deg, 1)}°  · aim spread ${fmt(rep.mean_spread_deg, 2)}°`],
-  ] : [['calibration', s.calibrated ? 'active' : 'not calibrated — press Calibrate with the phone connected']]);
+  ] : [['calibration', s.calibrated ? 'active' : (s.style === 'relative'
+    ? 'optional in air-mouse style (it only sets the turn-to-screen span)'
+    : 'recommended: point at the 9 targets once so the cursor lands where you point')]]);
+  if (rep && s.calibrated && s.style === 'absolute') {
+    $('calkv').insertAdjacentHTML('beforeend', `<span class="k">webcam (optional)</span><span>${s.vision_trusted
+      ? 'helping: it saw your hand clearly during calibration' : 'not used: it could not see your hand clearly, which is fine'}</span>`);
+  }
+  if (s.calibration && s.calibration.hint) $('calkv').insertAdjacentHTML('beforeend', `<span class="k">calibration</span><span class="hint">${s.calibration.hint}</span>`);
 
   const now = performance.now() / 1000;
   for (const [m, uv] of Object.entries(s.traces)) {
@@ -113,7 +123,8 @@ function render() {
     while (trails[m].length && now - trails[m][0][0] > TRAIL_S) trails[m].shift();
   }
   drawTraces(s.mode);
-  if (!settingsBuilt) buildSettings(s);
+  const sk = JSON.stringify(s.settings);
+  if (sk !== settingsKey && !$('settings').contains(document.activeElement)) { settingsKey = sk; buildSettings(s); }
   syncMonitors(s);
 }
 
@@ -179,8 +190,13 @@ const SETTINGS = [
   ['clutch', 'debounce_ms', 'pause debounce (ms)', 0, 400, 10],
   ['clutch', 'flat_enabled', 'pause when phone lies flat & still', 'bool'],
   ['clutch', 'scroll_freezes_cursor', 'freeze cursor while scrolling', 'bool'],
-  ['pointer', 'one_euro_min_cutoff', 'One-Euro min cutoff (Hz)', 0.1, 5, 0.1],
-  ['pointer', 'one_euro_beta', 'One-Euro speed beta', 0, 40, 0.5],
+  ['pointer', 'point_pull_deg', 'catch-up after quick moves, deg (point; lower = snappier)', 0.5, 10, 0.5],
+  ['pointer', 'sensitivity', 'sensitivity (air mouse)', 0.3, 3, 0.05],
+  ['pointer', 'still_threshold_dps', 'still threshold °/s (auto-tuned)', 0.5, 5, 0.1],
+  ['pointer', 'precision_gain', 'slow-move precision gain (point + air mouse)', 0.1, 1, 0.05],
+  ['pointer', 'fast_gain', 'fast-flick gain (air mouse)', 0.5, 3, 0.1],
+  ['pointer', 'one_euro_min_cutoff', 'One-Euro min cutoff Hz (absolute)', 0.1, 5, 0.1],
+  ['pointer', 'one_euro_beta', 'One-Euro speed beta (absolute)', 0, 40, 0.5],
   ['pointer', 'recoil_damping', 'recoil damping', 0, 1, 0.02],
   ['pointer', 'h_span_deg', 'uncalibrated yaw span (°)', 10, 90, 1],
   ['pointer', 'v_span_deg', 'uncalibrated pitch span (°)', 6, 60, 1],
@@ -189,8 +205,40 @@ const SETTINGS = [
   ['scroll', 'wheel_units_per_px', 'scroll speed', 0.5, 8, 0.1],
 ];
 
+function renderMotion(s) {
+  const m = s.motion;
+  if (s.style === 'absolute') {
+    $('motion').innerHTML = '<div class="note">Laser-pointer style: the One-Euro sliders and calibration control the feel.</div>';
+    return;
+  }
+  const max = Math.max(m.still_threshold_dps * 4, 8);
+  const pct = Math.min(m.speed_dps / max, 1) * 100;
+  const th = m.still_threshold_dps / max * 100;
+  const still = m.gain <= 0.001;
+  $('motion').innerHTML =
+    `<div class="bar"><span>hand speed</span><div class="track meter"><div class="fill" style="width:${pct.toFixed(0)}%;background:${still ? 'var(--good)' : 'var(--accent)'}"></div><div class="th" style="left:${th.toFixed(1)}%"></div></div><span class="v">${fmt(m.speed_dps)} °/s</span></div>` +
+    `<div class="note">${still ? 'holding still: cursor locked' : `moving: gain ${fmt(m.gain, 2)}`} · yellow mark = still threshold ${fmt(m.still_threshold_dps, 2)} °/s</div>`;
+}
+
+function renderPersonal(p, rec) {
+  const el = $('personal');
+  if (!p) { el.innerHTML = '<div class="note">Personal training unavailable (no baseline checkpoint).</div>'; return; }
+  const when = p.last_finished ? new Date(p.last_finished * 1000).toLocaleString() : 'never';
+  const cmp = (k, d = 2) => p.before && p.after && p.before[k] !== undefined ? `${fmt(p.before[k], d)} → ${fmt(p.after[k], d)}` : '--';
+  kv(el, [
+    ['in use', p.active ? 'personal model (trained on your use)' : 'shipped baseline'],
+    ['status', p.running ? 'training in the background…' : (p.last_reason || 'waiting for data')],
+    ['last run', when],
+    ['data', p.minutes_trained ? `${fmt(p.minutes_trained, 1)} min of aiming` : '--'],
+    ['click jolt error', cmp('recoil_rmse_dps') + ' °/s'],
+    ['hold-still error', cmp('still_rms_dps') + ' °/s'],
+    ['recording', rec && rec.enabled ? `on (${Math.round(rec.frames / 60)} s in current chunk)` : 'off'],
+    ['auto retrain', p.auto ? `after every ${fmt(p.min_new_minutes, 0)} new minutes` : 'off'],
+  ]);
+  $('retrain').disabled = p.running;
+}
+
 function buildSettings(s) {
-  settingsBuilt = true;
   const el = $('settings');
   el.innerHTML = '';
   for (const [sec, key, label, min, max, step] of SETTINGS) {
@@ -228,4 +276,7 @@ $('calibrate').onclick = () => send({ cmd: snap && snap.calibration ? 'cancel_ca
 $('clearcal').onclick = () => { if (confirm('Discard the current calibration?')) send({ cmd: 'clear_calibration' }); };
 $('record').onclick = () => send({ cmd: 'record', on: !(snap && snap.recording) });
 $('output').onchange = (e) => send({ cmd: 'set_output', on: e.target.checked });
+document.querySelectorAll('#styles button').forEach((b) => { b.onclick = () => send({ cmd: 'set_setting', section: 'pointer', key: 'style', value: b.dataset.style }); });
+$('retrain').onclick = () => send({ cmd: 'finetune_now' });
+$('revert').onclick = () => { if (confirm('Go back to the shipped baseline model? (Your trained models stay in .wandpoint/models/history.)')) send({ cmd: 'revert_personal' }); };
 connect();

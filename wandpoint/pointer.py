@@ -104,6 +104,27 @@ class PointerChannel:
         u0, v0 = mapping(0.0, 0.0)
         self.offset = (center[0] - u0, center[1] - v0)
 
+    def anchor_yaw(self, mapping: RayMapping, yaw: float, pitch: float, u_target: float) -> None:
+        """Re-solve only the yaw reference so the current ray maps to ``u_target`` horizontally.
+
+        iOS restarts its (non-absolute) compass heading on every page load, while pitch is measured
+        against gravity and stays valid, so after a reconnect only yaw needs re-aligning."""
+        if self.ref is None:
+            self.anchor(mapping, yaw, pitch, (u_target, mapping(0.0, 0.0)[1]))
+            return
+        dp = pitch - self.ref[1]
+        dy = yaw - self.ref[0]
+        for _ in range(8):  # Newton on a smooth, monotonic (in yaw) calibration polynomial
+            f = mapping(dy, dp)[0] + self.offset[0] - u_target
+            slope = (mapping(dy + 0.5, dp)[0] - mapping(dy - 0.5, dp)[0]) / 1.0
+            if abs(slope) < 1e-6:
+                break
+            step = f / slope
+            dy -= step
+            if abs(step) < 1e-4:
+                break
+        self.ref = (yaw - dy, self.ref[1])
+
     def anchor(self, mapping: RayMapping, yaw: float, pitch: float, cursor_uv: tuple[float, float]) -> None:
         if self.ref is None:
             self.ref = (yaw, pitch)
